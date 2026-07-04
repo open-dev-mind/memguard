@@ -23,69 +23,282 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
 └──────────────────────────────────────────────────────────────┘
 ```
 
-## Instalacja i start (2 minuty)
+---
+
+## Spis treści
+- [Instalacja](#instalacja)
+- [Integracja krok po kroku](#integracja-krok-po-kroku)
+  - [Claude Code (pełna, automatyczna)](#1-claude-code--pełna-automatyczna)
+  - [Antigravity / Gemini CLI (przez MCP)](#2-antigravity--gemini-cli--przez-mcp)
+  - [Codex CLI i inne narzędzia MCP](#3-codex-cli-i-inne-narzędzia-mcp)
+- [Co dokładnie robi `memguard init`](#co-dokładnie-robi-memguard-init)
+- [Codzienne użycie — pamięć](#codzienne-użycie--pamięć)
+- [Codzienne użycie — reguły](#codzienne-użycie--reguły)
+- [Konfiguracja](#konfiguracja)
+- [Praca zespołowa](#praca-zespołowa)
+- [FAQ i rozwiązywanie problemów](#faq-i-rozwiązywanie-problemów)
+- [Rozwój](#rozwój)
+
+---
+
+## Instalacja
 
 ```powershell
-pip install "git+https://github.com/open-dev-mind/memguard.git"   # raz, globalnie
-cd C:\sciezka\do\projektu
-memguard init .        # tworzy .memguard/ + rejestruje MCP i hooki (nie-destrukcyjnie)
+# raz, globalnie (Python 3.10+):
+pip install "git+https://github.com/open-dev-mind/memguard.git"
+
+# sprawdź:
+memguard --version        # gdyby PATH nie widział komendy: python -m memguard --version
 ```
 
-Zrestartuj sesję Claude Code w tym folderze — i tyle. `init` jest **idempotentny**
-i **nie nadpisuje** niczego: scala `.mcp.json`, `.claude/settings.json`, `.gitignore`
-i wstawia krótki blok do `CLAUDE.md` między markerami.
+Aktualizacja: `pip install -U "git+https://github.com/open-dev-mind/memguard.git"`.
 
-Bez żadnego klucza API wszystko działa (wyszukiwanie pełnotekstowe FTS5).
-Z darmowym `NVIDIA_API_KEY` w `.env` dochodzi wyszukiwanie semantyczne.
+> **Klucze:** bez żadnego klucza wszystko działa (wyszukiwanie pełnotekstowe FTS5).
+> Darmowy `NVIDIA_API_KEY` (build.nvidia.com) w `.env` projektu włącza dodatkowo
+> wyszukiwanie semantyczne. Żadnych innych kluczy MemGuard nie używa.
 
-## Jak pamięć trafia do agenta (ekonomia tokenów)
+---
+
+## Integracja krok po kroku
+
+### 1. Claude Code — pełna, automatyczna
+
+```powershell
+cd C:\sciezka\do\projektu
+memguard init .
+```
+
+Zamknij i otwórz sesję Claude Code w tym folderze (hooki i serwery MCP ładują się
+na starcie sesji). **To wszystko.** Od teraz:
+
+- po każdym starcie sesji / `/clear` agent dostaje mikro-indeks pamięci (~250 tokenów),
+- każdy Twój prompt jest lokalnie dopasowywany do pamięci — trafienia doklejają się
+  same (≤500 tokenów, cisza gdy nic nie pasuje),
+- agent ma narzędzia `memory_search` / `memory_add` / `memory_context` i instrukcję,
+  by zapisywać decyzje bez proszenia,
+- reguły z `.memguard/rules.yaml` są egzekwowane na każdym wywołaniu narzędzia.
+
+Przy pierwszym użyciu MCP Claude Code zapyta o zgodę na serwer `memguard` — zatwierdź.
+
+**Test w 30 sekund** (w sesji Claude Code):
+1. Napisz: *"Zapamiętaj: auth robimy przez JWT, nie sesje"* → agent zawoła `memory_add`.
+2. `/clear`, potem: *"jak robimy auth?"* → odpowiedź przyjdzie z pamięci (recall/`memory_search`).
+3. Poproś agenta o edycję `.env` → zobaczysz `MemGuard blocked this: rule 'protect-secrets'…`.
+
+### 2. Antigravity / Gemini CLI — przez MCP
+
+Pamięć (MCP) działa w pełni; hooki recall/reguł są na razie tylko dla Claude Code.
+
+W konfiguracji MCP narzędzia (Gemini CLI: `~/.gemini/settings.json`, Antigravity:
+ustawienia MCP w IDE) dodaj:
+
+```json
+{
+  "mcpServers": {
+    "memguard": { "command": "python", "args": ["-m", "memguard", "serve"] }
+  }
+}
+```
+
+Serwer sam znajduje `.memguard/` szukając w górę od katalogu roboczego — jeden wpis
+globalny wystarcza dla wszystkich projektów. Do `GEMINI.md` warto wkleić 2 linijki:
+
+```markdown
+## Pamięć projektu (MemGuard)
+Przed założeniami wołaj narzędzie MCP `memory_search`; każdą trwałą decyzję/konwencję
+zapisuj przez `memory_add`. Pamięć jest wspólna dla wszystkich narzędzi AI w projekcie.
+```
+
+### 3. Codex CLI i inne narzędzia MCP
+
+Analogicznie — każde narzędzie z obsługą serwerów MCP stdio dostaje pamięć tym samym
+wpisem (`command: python`, `args: ["-m","memguard","serve"]`). Przykład dla Codex CLI
+(`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.memguard]
+command = "python"
+args = ["-m", "memguard", "serve"]
+```
+
+Bez MCP też się da: `memguard context --budget=1500` drukuje blok pamięci do wklejenia,
+`memguard add "..."` zapisuje — działa z każdym narzędziem, choć bez automatyki.
+
+---
+
+## Co dokładnie robi `memguard init`
+
+`init` jest **idempotentny** (odpalaj do woli) i **nie-destrukcyjny** (scala, nigdy nie
+nadpisuje Twoich ustawień):
+
+| Plik | Działanie |
+|---|---|
+| `.memguard/memory.db` | tworzy pustą bazę pamięci (SQLite, WAL) |
+| `.memguard/config.yaml` | tworzy z bezpiecznymi domyślnymi (nie rusza istniejącego) |
+| `.memguard/rules.yaml` | tworzy z sensownym startem (nie rusza istniejącego) |
+| `.mcp.json` | dokłada serwer `memguard` obok Twoich (Claude Code czyta ten plik) |
+| `.claude/settings.json` | dokłada 5 hooków (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) obok Twoich |
+| `CLAUDE.md` | wstawia krótki blok między `<!-- MEMGUARD:START/END -->` (aktualizuje tylko ten blok) |
+| `.gitignore` | dokłada `.memguard/memory.db*` (baza jest lokalna; config i reguły commitujesz) |
+
+Odinstalowanie = usunięcie tych wpisów i katalogu `.memguard/`.
+
+---
+
+## Codzienne użycie — pamięć
+
+**Nic nie musisz robić** — to jest główna funkcja. Agent zapisuje i czyta sam. Ręczne
+komendy przydają się w konkretnych momentach:
+
+```powershell
+memguard add "Auth przez JWT, nie sesje" --type=decision    # dopisz decyzję ręcznie
+memguard add --from-file PLAN.md --type=decision            # zrzut planu przed /clear
+memguard search "auth" --mode=hybrid                        # co pamiętamy o auth?
+memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
+memguard stats                                              # ile pamiętamy
+memguard gc --older-than=90d                                # podgląd staroci
+memguard gc --older-than=90d --commit                       # …i kasacja
+```
+
+Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `pattern` · `preference`.
+
+**Jak pamięć trafia do agenta (i ile kosztuje):**
 
 | Kanał | Kiedy | Koszt |
 |---|---|---|
-| **Mikro-indeks** (hook `SessionStart`) | start sesji / po `/clear` | ~250 tokenów, nie cały zrzut |
-| **Auto-recall** (hook `UserPromptSubmit`) | przy każdym promptcie: Twój prompt jest zapytaniem, lokalny FTS dokleja top-3 trafienia | ≤500 tokenów, $0, cisza gdy brak trafień |
-| **Na żądanie** (MCP `memory_search` / `memory_context`) | gdy agent czegoś potrzebuje | tyle, ile faktycznie pobierze |
+| Mikro-indeks (`SessionStart`) | start sesji / po `/clear` | ~250 tokenów |
+| Auto-recall (`UserPromptSubmit`) | każdy prompt; lokalny FTS, bez modelu | ≤500 tokenów, $0, cisza gdy brak trafień |
+| Na żądanie (MCP `memory_search`/`memory_context`) | gdy agent potrzebuje | tyle, ile pobierze |
 
-Zapis: agent woła MCP `memory_add` po każdej decyzji (instrukcja jest w opisie
-narzędzia i w bloku `CLAUDE.md`), a Ty możesz ręcznie:
+---
 
-```powershell
-memguard add "Auth przez JWT, nie sesje" --type=decision
-memguard add --from-file PLAN.md          # zrzut stanu przed /clear
-memguard search "auth" ; memguard stats ; memguard gc --older-than=90d
+## Codzienne użycie — reguły
+
+Edytuj `.memguard/rules.yaml` — zmiany działają od następnego wywołania narzędzia,
+bez restartu i bez re-initu.
+
+```yaml
+version: 1
+rules:
+  - id: protect-secrets              # ← włączone od startu
+    type: block_paths
+    paths: [".env", "**/*.pem", "**/id_rsa*"]
+
+  - id: no-dangerous-commands        # ← włączone od startu
+    type: block_commands
+    patterns:
+      - "git push[^|;&]*--force(?!-with-lease)"
+      - "rm\\s+-rf\\s+[/~]"
+
+  - id: no-commits-on-main           # włącz w repo z flow przez PR
+    type: protect_branch
+    enabled: false
+    branches: [main, master]
+
+  - id: format-after-edit            # auto-format po każdej edycji
+    type: run_after_edit
+    enabled: false
+    glob: "*.py"
+    command: "ruff format {file}"
+
+  - id: tests-before-stop            # agent nie skończy tury, póki testy nie przejdą
+    type: require_before_stop
+    enabled: false
+    command: "python -m pytest -q"
 ```
 
-## Reguły (`.memguard/rules.yaml`)
-
-| Typ | Co robi | Przykład |
+| Typ | Zdarzenie | Efekt |
 |---|---|---|
-| `block_paths` | blokuje edycję plików | sekrety: `.env`, `*.pem` |
-| `block_commands` | blokuje komendy (regex) | `git push --force`, `rm -rf /` |
-| `protect_branch` | blokuje commit/push na gałęzi | `main`, `master` |
-| `run_after_edit` | komenda po edycji pliku | `ruff format {file}` |
-| `require_before_stop` | agent nie skończy, póki nie przejdzie | `python -m pytest -q` |
+| `block_paths` | przed edycją pliku | edycja odrzucona, agent widzi powód |
+| `block_commands` | przed komendą shell | komenda odrzucona (regex) |
+| `protect_branch` | przed `git commit/push` | blokada na wskazanych gałęziach |
+| `run_after_edit` | po edycji pliku | komenda (np. formatter); `{file}` = ścieżka |
+| `require_before_stop` | gdy agent chce skończyć | musi przejść komenda, inaczej pracuje dalej (z bezpiecznikiem przeciw pętli) |
 
-Zmiany w `rules.yaml` działają od następnego wywołania narzędzia — bez re-initu.
-Podgląd: `memguard rules show`, walidacja: `memguard rules check`.
-Reguły commitujesz do repo — obowiązują każdego (i każde AI) w projekcie.
+Podgląd i walidacja: `memguard rules show` · `memguard rules check`.
 
-## Inne CLI niż Claude Code
+> Dlaczego to działa lepiej niż `CLAUDE.md`: reguły promptowe konkurują o uwagę modelu
+> z kodem i rozmywają się przy kompakcji długich sesji. Hooki działają poza modelem —
+> nie da się ich zignorować ani "zapomnieć". Awaria samego MemGuarda nigdy nie blokuje
+> pracy (hooki są fail-open).
 
-- **MCP** działa wszędzie: dodaj do konfiguracji MCP danego narzędzia
-  `command: python`, `args: ["-m", "memguard", "serve"]` (Claude Code dostaje to
-  automatycznie przez `.mcp.json`).
-- Hooki `SessionStart`/`UserPromptSubmit`/`PreToolUse` są dziś podpinane dla Claude
-  Code; adaptery dla innych CLI — w miarę jak wystawiają zdarzenia hooków.
+---
+
+## Konfiguracja
+
+`.memguard/config.yaml` (każdy klucz opcjonalny):
+
+```yaml
+embedding:
+  provider: auto        # auto | nvidia | local | none  (auto = nvidia gdy jest klucz)
+  model: nvidia/nv-embedqa-e5-v5
+  dim: 1024
+recall:
+  enabled: true
+  budget_tokens: 500    # górny limit doklejki per prompt
+  limit: 3              # max trafień
+session_start:
+  enabled: true
+  budget_tokens: 250
+  top: 5
+context:
+  default_budget: 1500
+```
+
+Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[local-embeddings]"`.
+
+---
+
+## Praca zespołowa
+
+- **Commituj:** `.memguard/rules.yaml`, `.memguard/config.yaml`, `.mcp.json`,
+  `.claude/settings.json`, blok w `CLAUDE.md` — reguły i integracja obowiązują
+  każdego klona repo od pierwszej sesji.
+- **Nie commituj:** `.memguard/memory.db*` (jest w `.gitignore`) — pamięć jest lokalna.
+  Chcesz współdzielić pamięć zespołowo? Na dziś: eksport przez
+  `memguard context --budget=5000 > MEMORY_SNAPSHOT.md` i commit snapshotu.
+
+---
+
+## FAQ i rozwiązywanie problemów
+
+**Agent nie widzi narzędzi `memory_*`.**
+Zrestartuj sesję CLI w folderze projektu (MCP ładuje się na starcie). W Claude Code
+sprawdź `/mcp` — serwer `memguard` ma być na liście. Upewnij się, że `python -m memguard --version`
+działa w tym samym środowisku Pythona, którego używa CLI.
+
+**Hook nic nie wstrzykuje po moim prompcie.**
+To zwykle poprawne: recall milczy, gdy nie ma trafień, prompt jest krótszy niż 12 znaków
+albo zaczyna się od `/`. Sprawdź ręcznie: `memguard search "twoje słowa" --mode=fts`.
+
+**`memory_add` mówi "(FTS only)".**
+Brak `NVIDIA_API_KEY` — wspomnienie zapisane bez wektora, wyszukiwanie pełnotekstowe
+działa normalnie. Dodaj klucz do `.env`, by włączyć semantykę.
+
+**Reguła blokuje coś, czego potrzebuję.**
+Edytuj `.memguard/rules.yaml` (ustaw `enabled: false` albo zawęź wzorzec) — działa od
+następnego wywołania. To jest świadomie plik pod kontrolą człowieka, nie agenta:
+domyślne reguły nie dają agentowi prawa edycji `.memguard/`… chyba że mu je nadasz.
+
+**`tests-before-stop` zapętli agenta?**
+Nie — po jednym zablokowanym stopie bezpiecznik (`stop_hook_active`) przepuszcza
+kolejny, więc najgorszy scenariusz to jedna dodatkowa runda naprawy.
+
+**Windows/ścieżki/PATH.**
+Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
+`python -m memguard` działa zawsze (hooki i MCP używają właśnie tej formy).
+
+---
 
 ## Rozwój
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # testy w pełni offline, bez kluczy
+python -m pytest -q     # 85 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
-Konwencje: linia ≤100 znaków, type hints, hooki zawsze fail-open (błąd MemGuarda
-nigdy nie może zepsuć Twojej sesji), sieć tylko przez seam `_http_post_json`.
+Konwencje: linia ≤100 znaków, type hints, hooki zawsze fail-open, sieć wyłącznie przez
+seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 *MemGuard — pamięta za Ciebie, pilnuje za model.*
