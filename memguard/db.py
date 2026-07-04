@@ -1,0 +1,116 @@
+"""SQLite storage: memories table + FTS5 index + vector helpers.
+
+One file per project (`.memguard/memory.db`), found by walking up from cwd —
+like `.git`. WAL mode so several CLIs (Claude Code, Antigravity, a terminal)
+can share the same memory concurrently. Vector search is brute-force cosine
+over float32 BLOBs: no SQLite extensions, works everywhere, fast enough for
+thousands of memories.
+"""
+
+from __future__ import annotations
+
+import array
+import math
+import os
+import sqlite3
+from pathlib import Path
+from typing import Optional
+
+DIR_NAME = ".memguard"
+DB_NAME = "memory.db"
+_BUSY_TIMEOUT_MS = 5000
+
+_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS memories (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    type         TEXT NOT NULL DEFAULT 'decision',
+    content      TEXT NOT NULL,
+    project      TEXT,
+    tags         TEXT,
+    embedding    BLOB,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    accessed_at  TEXT,
+    access_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    content, content='memories', content_rowid='id'
+);
+
+CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content)
+    VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF content ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content)
+    VALUES ('delete', old.id, old.content);
+    INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+END;
+"""
+
+
+def find_root(start: Optional[Path] = None) -> Optional[Path]:
+    """Nearest directory containing `.memguard/`, walking up from *start*.
+
+    `MEMGUARD_ROOT` overrides (useful for hooks running outside the project).
+    """
+    env = os.environ.get("MEMGUARD_ROOT")
+    if env:
+        return Path(env).expanduser()
+    start = (start or Path.cwd()).resolve()
+    for parent in [start, *start.parents]:
+        if (parent / DIR_NAME).is_dir():
+            return parent
+    return None
+
+
+def db_path(start: Optional[Path] = None) -> Path:
+    """Project DB path: nearest `.memguard/` walking up, else `<start>/.memguard/`."""
+    root = find_root(start)
+    base = root if root is not None else (start or Path.cwd()).resolve()
+    return base / DIR_NAME / DB_NAME
+
+
+def connect(path: Optional[Path] = None, *, create: bool = True) -> sqlite3.Connection:
+    """Open (and initialise) the memory DB with sane pragmas."""
+    p = Path(path) if path is not None else db_path()
+    if not p.exists():
+        if not create:
+            raise FileNotFoundError(f"no MemGuard DB at {p} (run `memguard init`?)")
+        p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(p), timeout=_BUSY_TIMEOUT_MS / 1000)
+    conn.row_factory = sqlite3.Row
+    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.executescript(_SCHEMA)
+    conn.commit()
+    return conn
+
+
+# --- embedding (de)serialisation + similarity ---
+
+def vec_to_blob(vec: list[float]) -> bytes:
+    """Pack a float vector as little-endian float32 bytes."""
+    return array.array("f", vec).tobytes()
+
+
+def blob_to_vec(blob: bytes) -> list[float]:
+    """Unpack float32 bytes back into a Python list."""
+    a = array.array("f")
+    a.frombytes(blob)
+    return list(a)
+
+
+def cosine(a: list[float], b: list[float]) -> float:
+    """Cosine similarity in [-1, 1]; 0.0 for empty/mismatched/zero vectors."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)

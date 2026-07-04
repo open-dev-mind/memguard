@@ -1,0 +1,32 @@
+"""Shared fixtures: isolated project root + connection, no network anywhere."""
+
+from __future__ import annotations
+
+import pytest
+
+from memguard import db
+from memguard.config import DEFAULTS
+
+
+@pytest.fixture()
+def root(tmp_path, monkeypatch):
+    """A project root with .memguard/, cwd-independent via MEMGUARD_ROOT."""
+    (tmp_path / db.DIR_NAME).mkdir()
+    monkeypatch.setenv("MEMGUARD_ROOT", str(tmp_path))
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    return tmp_path
+
+
+@pytest.fixture()
+def conn(root):
+    c = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    yield c
+    c.close()
+
+
+@pytest.fixture()
+def cfg():
+    """Config with embeddings hard-off (tests never touch the network)."""
+    c = {k: dict(v) for k, v in DEFAULTS.items()}
+    c["embedding"]["provider"] = "none"
+    return c

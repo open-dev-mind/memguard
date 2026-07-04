@@ -1,0 +1,121 @@
+"""Memory core: add, search modes, hybrid RRF, context budget, stats, gc."""
+
+from __future__ import annotations
+
+import pytest
+
+from memguard import memory
+from memguard.db import vec_to_blob
+
+
+def _add(conn, content, mtype="decision", cfg=None, **kw):
+    return memory.add_memory(conn, content, mtype, cfg=cfg or {"embedding":
+                             {"provider": "none"}}, **kw)
+
+
+def test_add_and_fts_search(conn, cfg):
+    _add(conn, "We use the Factory pattern for AI engines", "architecture", cfg)
+    _add(conn, "SQLite WAL for concurrency", "decision", cfg)
+    rows = memory.search(conn, "factory pattern", mode="fts", cfg=cfg)
+    assert len(rows) == 1 and "Factory" in rows[0]["content"]
+
+
+def test_add_rejects_empty(conn, cfg):
+    with pytest.raises(ValueError):
+        _add(conn, "   ", cfg=cfg)
+
+
+def test_search_type_filter(conn, cfg):
+    _add(conn, "endpoint convention returns json", "convention", cfg)
+    _add(conn, "endpoint decision uses fastapi", "decision", cfg)
+    rows = memory.search(conn, "endpoint", mode="fts", mtype="decision", cfg=cfg)
+    assert [r["type"] for r in rows] == ["decision"]
+
+
+def test_search_quotes_hostile_input(conn, cfg):
+    _add(conn, "sane content", cfg=cfg)
+    # FTS5 operators must not crash the query
+    assert memory.search(conn, 'AND OR NOT "unbalanced', mode="fts", cfg=cfg) is not None
+
+
+def test_search_touches_access_stats(conn, cfg):
+    rid, _ = _add(conn, "recallable fact", cfg=cfg)
+    memory.search(conn, "recallable", mode="fts", cfg=cfg)
+    row = conn.execute("SELECT access_count FROM memories WHERE id = ?", (rid,)).fetchone()
+    assert row["access_count"] == 1
+
+
+def test_hybrid_degrades_to_fts_without_embeddings(conn, cfg):
+    _add(conn, "hybrid fallback works", cfg=cfg)
+    rows = memory.search(conn, "hybrid fallback", mode="hybrid", cfg=cfg)
+    assert len(rows) == 1
+
+
+def test_vector_search_ranks_by_cosine(conn, cfg, monkeypatch):
+    _add(conn, "vector one", cfg=cfg)
+    _add(conn, "vector two", cfg=cfg)
+    conn.execute("UPDATE memories SET embedding = ? WHERE content = 'vector one'",
+                 (vec_to_blob([1.0, 0.0]),))
+    conn.execute("UPDATE memories SET embedding = ? WHERE content = 'vector two'",
+                 (vec_to_blob([0.0, 1.0]),))
+    conn.commit()
+    monkeypatch.setattr(memory, "embed_texts", lambda texts, input_type, cfg: [[1.0, 0.05]])
+    rows = memory.search(conn, "unrelated words", mode="vector", cfg=cfg)
+    assert rows[0]["content"] == "vector one"
+
+
+def test_hybrid_rrf_merges_both_rankings(conn, cfg, monkeypatch):
+    _add(conn, "alpha only fts match", cfg=cfg)
+    rid, _ = _add(conn, "semantic twin", cfg=cfg)
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (vec_to_blob([1.0, 0.0]), rid))
+    conn.commit()
+    monkeypatch.setattr(memory, "embed_texts", lambda texts, input_type, cfg: [[1.0, 0.0]])
+    rows = memory.search(conn, "alpha", mode="hybrid", cfg=cfg)
+    contents = [r["content"] for r in rows]
+    assert "alpha only fts match" in contents and "semantic twin" in contents
+
+
+def test_context_respects_budget(conn, cfg):
+    for i in range(30):
+        _add(conn, f"decision number {i} with some padding text", cfg=cfg)
+    block = memory.build_context(conn, budget=60, cfg=cfg)
+    from memguard.tokens import count_tokens
+    assert block and count_tokens(block) <= 75  # header + a few lines, near budget
+
+
+def test_context_empty_db_returns_empty(conn, cfg):
+    assert memory.build_context(conn, budget=500, cfg=cfg) == ""
+
+
+def test_context_with_query_uses_search(conn, cfg):
+    _add(conn, "postgres is the primary database", "architecture", cfg)
+    _add(conn, "totally unrelated frontend fact", "convention", cfg)
+    block = memory.build_context(conn, budget=400, query="postgres database", cfg=cfg)
+    assert "postgres" in block and "frontend" not in block
+
+
+def test_stats_counts(conn, cfg):
+    _add(conn, "a", "decision", cfg)
+    _add(conn, "b", "convention", cfg)
+    st = memory.stats(conn)
+    assert st["total"] == 2 and st["by_type"]["decision"] == 1
+
+
+def test_gc_preview_and_delete(conn, cfg):
+    rid, _ = _add(conn, "ancient unused memory", cfg=cfg)
+    conn.execute("UPDATE memories SET created_at = datetime('now', '-200 days') WHERE id = ?",
+                 (rid,))
+    conn.commit()
+    rows = memory.gc_candidates(conn, 90)
+    assert [r["id"] for r in rows] == [rid]
+    assert memory.gc_delete(conn, [rid]) == 1
+    assert memory.stats(conn)["total"] == 0
+
+
+def test_gc_spares_recently_accessed(conn, cfg):
+    rid, _ = _add(conn, "old but loved", cfg=cfg)
+    conn.execute("UPDATE memories SET created_at = datetime('now', '-200 days'), "
+                 "access_count = 5, accessed_at = datetime('now') WHERE id = ?", (rid,))
+    conn.commit()
+    assert memory.gc_candidates(conn, 90) == []

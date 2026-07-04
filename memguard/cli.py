@@ -1,0 +1,198 @@
+"""MemGuard CLI.
+
+Subcommands:
+  init     — wire memory + rules into a project (idempotent)
+  add / search / context / stats / gc — work with memory by hand
+  serve    — run the MCP server (stdio) for AI CLIs
+  hook     — hook dispatcher used by .claude/settings.json (not for humans)
+  rules    — show / validate .memguard/rules.yaml
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import click
+
+from memguard import __version__, db
+from memguard import memory as mem
+from memguard import rules as rules_mod
+from memguard.config import load_config, load_dotenv
+from memguard.hooks import EVENTS, handle_hook
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option(__version__, prog_name="memguard")
+def cli() -> None:
+    """MemGuard — shared project memory for AI CLIs + hard-enforced rules."""
+    load_dotenv()
+
+
+@cli.command()
+@click.argument("target", type=click.Path(), default=".")
+def init(target: str) -> None:
+    """Wire MemGuard into TARGET project (default: current directory)."""
+    from memguard.bootstrap import init_project  # noqa: PLC0415 - keep startup light
+
+    init_project(Path(target), click.echo)
+
+
+# --------------------------------------------------------------------------- #
+# memory
+# --------------------------------------------------------------------------- #
+
+@cli.command()
+@click.argument("content", required=False)
+@click.option("--type", "mtype", type=click.Choice(mem.MEMORY_TYPES), default="decision")
+@click.option("--project", default=None)
+@click.option("--tags", default=None, help="Comma-separated tags.")
+@click.option("--from-file", "from_file", type=click.Path(exists=True), default=None,
+              help="Read the memory content from a file (e.g. PLAN.md before /clear).")
+@click.option("--no-embed", is_flag=True, help="Skip the embedding call (FTS only).")
+def add(content, mtype, project, tags, from_file, no_embed) -> None:
+    """Save a memory."""
+    if from_file:
+        content = Path(from_file).read_text(encoding="utf-8")
+    if not content or not content.strip():
+        raise click.ClickException("provide CONTENT or --from-file")
+    conn = db.connect()
+    rowid, embedded = mem.add_memory(
+        conn, content, mtype, project=project, tags=tags, cfg=load_config(),
+        embed=not no_embed, warn=lambda m: click.echo(f"[warn] {m}", err=True))
+    click.echo(f"saved #{rowid}" + ("" if embedded else " (FTS only)"))
+
+
+@cli.command()
+@click.argument("query")
+@click.option("--mode", type=click.Choice(["fts", "vector", "hybrid"]), default="hybrid")
+@click.option("--limit", default=5)
+@click.option("--type", "mtype", type=click.Choice(mem.MEMORY_TYPES), default=None)
+@click.option("--project", default=None)
+def search(query, mode, limit, mtype, project) -> None:
+    """Search memory."""
+    conn = db.connect()
+    rows = mem.search(conn, query, mode=mode, limit=limit, mtype=mtype,
+                      project=project, cfg=load_config())
+    if not rows:
+        click.echo("(no hits)")
+        return
+    for r in rows:
+        click.echo(f"#{r['id']:<4} [{r['type']}] " + " ".join(r["content"].split()))
+
+
+@cli.command()
+@click.option("--budget", default=None, type=int, help="Token budget (default from config).")
+@click.option("--query", default=None, help="Focus the block on a topic.")
+@click.option("--project", default=None)
+def context(budget, query, project) -> None:
+    """Print a token-budgeted context block (for hooks or manual pasting)."""
+    cfg = load_config()
+    conn = db.connect()
+    block = mem.build_context(conn, budget=budget or cfg["context"]["default_budget"],
+                              query=query, project=project, cfg=cfg)
+    if block:
+        click.echo(block)
+
+
+@cli.command()
+def stats() -> None:
+    """Memory statistics."""
+    conn = db.connect()
+    st = mem.stats(conn)
+    click.echo(f"total: {st['total']}  embedded: {st['embedded']}")
+    for t, n in st["by_type"].items():
+        click.echo(f"  {t:<14} {n}")
+
+
+@cli.command()
+@click.option("--older-than", "older", default="90d", help="Age like 90d / 12w / 6m.")
+@click.option("--commit", "do_delete", is_flag=True, help="Actually delete (default: preview).")
+def gc(older, do_delete) -> None:
+    """Prune old, never-recalled memories (preview by default)."""
+    import re as _re
+
+    m = _re.match(r"^\s*(\d+)\s*([dwm])\s*$", older, _re.IGNORECASE)
+    if not m:
+        raise click.BadParameter(f"invalid age '{older}' (use e.g. 90d, 2w, 6m)")
+    days = int(m.group(1)) * {"d": 1, "w": 7, "m": 30}[m.group(2).lower()]
+    conn = db.connect()
+    rows = mem.gc_candidates(conn, days)
+    if not rows:
+        click.echo("nothing to prune")
+        return
+    for r in rows:
+        click.echo(f"#{r['id']:<4} [{r['type']}] " + " ".join(r["content"].split())[:90])
+    if do_delete:
+        n = mem.gc_delete(conn, [r["id"] for r in rows])
+        click.echo(f"deleted {n}")
+    else:
+        click.echo(f"{len(rows)} candidate(s) — add --commit to delete")
+
+
+# --------------------------------------------------------------------------- #
+# integration surfaces
+# --------------------------------------------------------------------------- #
+
+@cli.command()
+def serve() -> None:
+    """Run the MCP server on stdio (registered in .mcp.json by `memguard init`)."""
+    from memguard.mcp import serve as mcp_serve  # noqa: PLC0415
+
+    mcp_serve()
+
+
+@cli.command(hidden=True)
+@click.argument("event", type=click.Choice(list(EVENTS)))
+def hook(event: str) -> None:
+    """Hook dispatcher (called by the AI CLI, reads the payload from stdin)."""
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    code, out, err = handle_hook(event, payload)
+    if out:
+        click.echo(out)
+    if err:
+        click.echo(err, err=True)
+    sys.exit(code)
+
+
+@cli.group()
+def rules() -> None:
+    """Inspect the rules layer."""
+
+
+@rules.command("show")
+def rules_show() -> None:
+    """List parsed rules and their status."""
+    root = db.find_root()
+    if root is None:
+        raise click.ClickException("no .memguard here (run `memguard init`)")
+    loaded = rules_mod.load_rules(root)
+    if not loaded:
+        click.echo("(no rules)")
+        return
+    for r in loaded:
+        state = "on " if r.enabled else "off"
+        click.echo(f"[{state}] {r.id:<24} {r.type}")
+
+
+@rules.command("check")
+def rules_check() -> None:
+    """Validate rules.yaml (types, params, regexes)."""
+    root = db.find_root()
+    if root is None:
+        raise click.ClickException("no .memguard here (run `memguard init`)")
+    problems = rules_mod.validate_rules(root)
+    if problems:
+        for p in problems:
+            click.echo(f"problem: {p}")
+        raise SystemExit(1)
+    click.echo("rules.yaml OK")
+
+
+if __name__ == "__main__":
+    cli()

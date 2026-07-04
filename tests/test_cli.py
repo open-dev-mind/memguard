@@ -1,0 +1,73 @@
+"""CLI surface: end-to-end through click's runner (still offline)."""
+
+from __future__ import annotations
+
+import json
+
+from click.testing import CliRunner
+
+from memguard.cli import cli
+
+
+def _invoke(args, input=None):
+    return CliRunner().invoke(cli, args, input=input, catch_exceptions=False)
+
+
+def test_init_add_search_stats_flow(root):
+    assert _invoke(["init", str(root)]).exit_code == 0
+    r = _invoke(["add", "we ship on fridays", "--type=convention", "--no-embed"])
+    assert r.exit_code == 0 and "saved #" in r.output
+    r = _invoke(["search", "fridays", "--mode=fts"])
+    assert "we ship on fridays" in r.output
+    r = _invoke(["stats"])
+    assert "total: 1" in r.output
+
+
+def test_add_from_file(root, tmp_path):
+    plan = tmp_path / "PLAN.md"
+    plan.write_text("step one: build the parser", encoding="utf-8")
+    r = _invoke(["add", "--from-file", str(plan), "--no-embed"])
+    assert r.exit_code == 0
+    assert "parser" in _invoke(["search", "parser", "--mode=fts"]).output
+
+
+def test_add_requires_content(root):
+    r = CliRunner().invoke(cli, ["add"])
+    assert r.exit_code != 0
+
+
+def test_context_command(root):
+    _invoke(["add", "database is sqlite", "--no-embed"])
+    r = _invoke(["context", "--budget", "200"])
+    assert "sqlite" in r.output
+
+
+def test_gc_preview_default(root):
+    _invoke(["add", "fresh memory", "--no-embed"])
+    r = _invoke(["gc", "--older-than", "90d"])
+    assert "nothing to prune" in r.output
+
+
+def test_hook_command_exit_codes(root):
+    _invoke(["init", str(root)])
+    payload = json.dumps({"tool_name": "Edit", "cwd": str(root),
+                          "tool_input": {"file_path": str(root / ".env")}})
+    r = CliRunner(mix_stderr=False).invoke(cli, ["hook", "pre-tool-use"], input=payload)
+    assert r.exit_code == 2  # default protect-secrets rule blocks .env edits
+
+    ok = json.dumps({"tool_name": "Edit", "cwd": str(root),
+                     "tool_input": {"file_path": str(root / "main.py")}})
+    r2 = CliRunner().invoke(cli, ["hook", "pre-tool-use"], input=ok)
+    assert r2.exit_code == 0
+
+
+def test_hook_command_survives_garbage_stdin(root):
+    r = CliRunner().invoke(cli, ["hook", "session-start"], input="not json at all")
+    assert r.exit_code == 0
+
+
+def test_rules_show_and_check(root):
+    _invoke(["init", str(root)])
+    r = _invoke(["rules", "show"])
+    assert "protect-secrets" in r.output
+    assert _invoke(["rules", "check"]).exit_code == 0

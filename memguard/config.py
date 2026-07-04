@@ -1,0 +1,84 @@
+"""Config (`.memguard/config.yaml`) with safe defaults + a tiny .env loader.
+
+Missing file or missing keys never raise — callers always get a complete dict.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Optional
+
+import yaml
+
+from memguard.db import DIR_NAME, find_root
+
+CONFIG_NAME = "config.yaml"
+
+DEFAULTS: dict[str, Any] = {
+    "embedding": {
+        # auto = nvidia when NVIDIA_API_KEY is set, otherwise none (FTS-only).
+        "provider": "auto",            # auto | nvidia | local | none
+        "model": "nvidia/nv-embedqa-e5-v5",
+        "dim": 1024,
+        "local_model": "all-MiniLM-L6-v2",
+    },
+    "recall": {
+        # UserPromptSubmit hook: automatic, local, model-free memory recall.
+        "enabled": True,
+        "budget_tokens": 500,
+        "limit": 3,
+        "min_prompt_chars": 12,
+    },
+    "session_start": {
+        # SessionStart hook: micro-index instead of injecting everything.
+        "enabled": True,
+        "budget_tokens": 250,
+        "top": 5,
+    },
+    "context": {"default_budget": 1500},
+}
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
+def load_config(start: Optional[Path] = None) -> dict[str, Any]:
+    """Merged config: DEFAULTS overlaid with the nearest `.memguard/config.yaml`."""
+    root = find_root(start)
+    if root is None:
+        return _deep_merge(DEFAULTS, {})
+    path = root / DIR_NAME / CONFIG_NAME
+    if not path.exists():
+        return _deep_merge(DEFAULTS, {})
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        loaded = {}
+    if not isinstance(loaded, dict):
+        loaded = {}
+    return _deep_merge(DEFAULTS, loaded)
+
+
+def load_dotenv(start: Optional[Path] = None) -> Optional[Path]:
+    """Load the nearest `.env` (walking up) into os.environ without overriding
+    variables already set in the real environment. Returns the path or None."""
+    start = (start or Path.cwd()).resolve()
+    for parent in [start, *start.parents]:
+        env_path = parent / ".env"
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                os.environ.setdefault(key.strip(), val.split("#", 1)[0].strip())
+            return env_path
+    return None

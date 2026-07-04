@@ -1,0 +1,11 @@
+.env
+.memguard/memory.db
+.memguard/memory.db-wal
+.memguard/memory.db-shm
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/

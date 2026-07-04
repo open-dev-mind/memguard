@@ -1,0 +1,202 @@
+"""`memguard init` — wire MemGuard into a project, non-destructively.
+
+Creates `.memguard/` (db + config + rules), registers the MCP server in
+`.mcp.json`, registers hooks in `.claude/settings.json`, adds a short block to
+CLAUDE.md between markers, and extends .gitignore. Every merge is idempotent
+and never overwrites user content — run it as often as you like.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Callable
+
+from memguard import db
+from memguard.config import CONFIG_NAME
+from memguard.rules import RULES_NAME
+
+MG_START = "<!-- MEMGUARD:START -->"
+MG_END = "<!-- MEMGUARD:END -->"
+
+DEFAULT_CONFIG_YAML = """\
+# MemGuard config — safe defaults; every key is optional.
+embedding:
+  provider: auto        # auto | nvidia | local | none  (auto = nvidia if key set)
+  model: nvidia/nv-embedqa-e5-v5
+  dim: 1024
+recall:                 # automatic per-prompt memory injection (local, $0)
+  enabled: true
+  budget_tokens: 500
+  limit: 3
+session_start:          # micro-index at session start (instead of a context dump)
+  enabled: true
+  budget_tokens: 250
+  top: 5
+context:
+  default_budget: 1500
+"""
+
+DEFAULT_RULES_YAML = """\
+# MemGuard rules — enforced by hooks, OUTSIDE the model. The agent cannot skip
+# these, and they survive context compaction. Edit freely; changes apply on the
+# next tool call (no re-init needed).
+version: 1
+rules:
+  - id: protect-secrets
+    type: block_paths
+    paths: [".env", "**/*.pem", "**/id_rsa*"]
+
+  - id: no-dangerous-commands
+    type: block_commands
+    patterns:
+      - "git push[^|;&]*--force(?!-with-lease)"
+      - "rm\\\\s+-rf\\\\s+[/~]"
+
+  - id: no-commits-on-main       # enable in repos with a PR flow
+    type: protect_branch
+    enabled: false
+    branches: [main, master]
+
+  - id: format-after-edit        # example formatter; enable + adjust per stack
+    type: run_after_edit
+    enabled: false
+    glob: "*.py"
+    command: "ruff format {file}"
+
+  - id: tests-before-stop        # agent may not finish while tests fail
+    type: require_before_stop
+    enabled: false
+    command: "python -m pytest -q"
+"""
+
+CLAUDE_MD_BLOCK = f"""{MG_START}
+## MemGuard (memory + rules)
+- Persistent project memory is available via MCP tools: `memory_search` (use before
+  assuming prior decisions), `memory_add` (save every durable decision/convention),
+  `memory_context` (budgeted overview). Memory is shared by all AI tools here.
+- Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
+  is blocked, adjust the approach instead of retrying the same call.
+{MG_END}"""
+
+_HOOK_CMD = "python -m memguard hook "
+
+HOOK_DEFS: dict[str, dict] = {
+    "PreToolUse": {"matcher": "*",
+                   "hooks": [{"type": "command", "command": _HOOK_CMD + "pre-tool-use"}]},
+    "PostToolUse": {"matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [{"type": "command", "command": _HOOK_CMD + "post-tool-use"}]},
+    "Stop": {"hooks": [{"type": "command", "command": _HOOK_CMD + "stop"}]},
+    "SessionStart": {"hooks": [{"type": "command", "command": _HOOK_CMD + "session-start"}]},
+    "UserPromptSubmit": {"hooks": [{"type": "command",
+                                    "command": _HOOK_CMD + "user-prompt-submit"}]},
+}
+
+GITIGNORE_LINES = [".memguard/memory.db", ".memguard/memory.db-wal", ".memguard/memory.db-shm"]
+
+
+def _write_if_missing(path: Path, content: str, echo: Callable[[str], None]) -> None:
+    if path.exists():
+        echo(f"  keep   {path.name} (exists)")
+        return
+    path.write_text(content, encoding="utf-8")
+    echo(f"  write  {path.name}")
+
+
+def _load_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) or {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _dump_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _merge_mcp_json(target: Path, echo: Callable[[str], None]) -> None:
+    path = target / ".mcp.json"
+    data = _load_json(path)
+    servers = data.setdefault("mcpServers", {})
+    if "memguard" in servers:
+        echo("  keep   .mcp.json (memguard already registered)")
+        return
+    servers["memguard"] = {"command": "python", "args": ["-m", "memguard", "serve"]}
+    _dump_json(path, data)
+    echo("  merge  .mcp.json (+ memguard MCP server)")
+
+
+def _merge_claude_settings(target: Path, echo: Callable[[str], None]) -> None:
+    path = target / ".claude" / "settings.json"
+    data = _load_json(path)
+    hooks = data.setdefault("hooks", {})
+    added = 0
+    for event, definition in HOOK_DEFS.items():
+        entries = hooks.setdefault(event, [])
+        present = any(
+            _HOOK_CMD in (h.get("command") or "")
+            for entry in entries for h in (entry.get("hooks") or [])
+        )
+        if not present:
+            entries.append(definition)
+            added += 1
+    if added:
+        _dump_json(path, data)
+        echo(f"  merge  .claude/settings.json (+{added} hook events)")
+    else:
+        echo("  keep   .claude/settings.json (hooks already registered)")
+
+
+def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
+    path = target / ".gitignore"
+    existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    missing = [ln for ln in GITIGNORE_LINES if ln not in existing]
+    if not missing:
+        echo("  keep   .gitignore (up to date)")
+        return
+    text = "\n".join(existing + missing) + "\n"
+    path.write_text(text, encoding="utf-8")
+    echo(f"  merge  .gitignore (+{len(missing)} lines)")
+
+
+def _inject_claude_md(target: Path, echo: Callable[[str], None]) -> None:
+    path = target / "CLAUDE.md"
+    if not path.exists():
+        path.write_text(CLAUDE_MD_BLOCK + "\n", encoding="utf-8")
+        echo("  write  CLAUDE.md (MemGuard block)")
+        return
+    text = path.read_text(encoding="utf-8")
+    if MG_START in text and MG_END in text:
+        head, _, rest = text.partition(MG_START)
+        _, _, tail = rest.partition(MG_END)
+        new = head + CLAUDE_MD_BLOCK + tail
+        action = "update"
+    else:
+        new = text.rstrip() + "\n\n" + CLAUDE_MD_BLOCK + "\n"
+        action = "append"
+    if new != text:
+        path.write_text(new, encoding="utf-8")
+        echo(f"  {action} CLAUDE.md (MemGuard block)")
+    else:
+        echo("  keep   CLAUDE.md (block current)")
+
+
+def init_project(target: Path, echo: Callable[[str], None]) -> None:
+    """Idempotent, non-destructive project wiring."""
+    target = target.resolve()
+    mg = target / db.DIR_NAME
+    mg.mkdir(parents=True, exist_ok=True)
+    echo(f"MemGuard init in {target}")
+    _write_if_missing(mg / CONFIG_NAME, DEFAULT_CONFIG_YAML, echo)
+    _write_if_missing(mg / RULES_NAME, DEFAULT_RULES_YAML, echo)
+    conn = db.connect(mg / db.DB_NAME)
+    conn.close()
+    echo(f"  ready  {db.DIR_NAME}/{db.DB_NAME}")
+    _merge_mcp_json(target, echo)
+    _merge_claude_settings(target, echo)
+    _merge_gitignore(target, echo)
+    _inject_claude_md(target, echo)
+    echo("Done. Restart your AI CLI session in this folder to load the MCP server + hooks.")

@@ -1,0 +1,218 @@
+"""Rules engine: declarative `.memguard/rules.yaml` evaluated deterministically.
+
+This is the layer CLAUDE.md cannot give you: prompt rules are followed
+~70-90% of the time and dissolve under context compaction; these run outside
+the model entirely, so compliance is 100% by construction.
+
+Rule types:
+  block_paths          — deny Edit/Write on matching paths (secrets, generated dirs)
+  block_commands       — deny shell commands matching any regex (force-push, rm -rf /)
+  protect_branch       — deny `git commit/push` while on listed branches
+  run_after_edit       — run a command (formatter) after edits to matching files
+  require_before_stop  — a command must pass before the agent may end its turn
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import yaml
+
+from memguard.db import DIR_NAME
+
+RULES_NAME = "rules.yaml"
+RULE_TYPES = {"block_paths", "block_commands", "protect_branch",
+              "run_after_edit", "require_before_stop"}
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+SHELL_TOOLS = {"Bash", "PowerShell"}
+_GIT_COMMIT_RE = re.compile(r"\bgit\b[^|;&]*\b(commit|push)\b")
+_OUTPUT_TAIL = 800
+
+
+@dataclass
+class Rule:
+    id: str
+    type: str
+    enabled: bool = True
+    data: dict = field(default_factory=dict)
+
+
+def rules_path(root: Path) -> Path:
+    return root / DIR_NAME / RULES_NAME
+
+
+def load_rules(root: Optional[Path]) -> list[Rule]:
+    """Parse rules.yaml; missing/broken file -> no rules (fail-open)."""
+    if root is None:
+        return []
+    path = rules_path(root)
+    if not path.exists():
+        return []
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError:
+        return []
+    out: list[Rule] = []
+    for raw in doc.get("rules") or []:
+        if not isinstance(raw, dict) or "type" not in raw:
+            continue
+        data = {k: v for k, v in raw.items() if k not in ("id", "type", "enabled")}
+        out.append(Rule(id=str(raw.get("id", raw["type"])), type=str(raw["type"]),
+                        enabled=bool(raw.get("enabled", True)), data=data))
+    return out
+
+
+def validate_rules(root: Path) -> list[str]:
+    """Human-readable problems in rules.yaml (unknown types, missing params)."""
+    problems: list[str] = []
+    required = {
+        "block_paths": "paths", "block_commands": "patterns", "protect_branch": "branches",
+        "run_after_edit": "command", "require_before_stop": "command",
+    }
+    for r in load_rules(root):
+        if r.type not in RULE_TYPES:
+            problems.append(f"{r.id}: unknown type '{r.type}'")
+            continue
+        if not r.data.get(required[r.type]):
+            problems.append(f"{r.id}: missing '{required[r.type]}'")
+        if r.type == "block_commands":
+            for pat in r.data.get("patterns") or []:
+                try:
+                    re.compile(pat)
+                except re.error as exc:
+                    problems.append(f"{r.id}: bad regex {pat!r} ({exc})")
+    return problems
+
+
+# --------------------------------------------------------------------------- #
+# matching helpers
+# --------------------------------------------------------------------------- #
+
+def _rel_posix(file_path: str, cwd: str) -> str:
+    p = Path(file_path)
+    try:
+        return p.resolve().relative_to(Path(cwd).resolve()).as_posix()
+    except (ValueError, OSError):
+        return p.as_posix()
+
+
+def _path_matches(file_path: str, patterns: list[str], cwd: str) -> Optional[str]:
+    rel = _rel_posix(file_path, cwd)
+    name = Path(file_path).name
+    for pat in patterns:
+        if rel == pat or fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+            return pat
+    return None
+
+
+def _git_branch(cwd: str) -> Optional[str]:
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                              cwd=cwd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+# --------------------------------------------------------------------------- #
+# event evaluation
+# --------------------------------------------------------------------------- #
+
+def check_pre_tool_use(rules: list[Rule], payload: dict) -> Optional[str]:
+    """Deny reason for this tool call, or None to allow."""
+    tool = payload.get("tool_name") or ""
+    tin = payload.get("tool_input") or {}
+    cwd = payload.get("cwd") or str(Path.cwd())
+    active = [r for r in rules if r.enabled]
+
+    if tool in EDIT_TOOLS:
+        fp = tin.get("file_path") or tin.get("notebook_path") or ""
+        if fp:
+            for r in active:
+                if r.type != "block_paths":
+                    continue
+                hit = _path_matches(fp, r.data.get("paths") or [], cwd)
+                if hit:
+                    return f"rule '{r.id}': editing '{fp}' is blocked (pattern '{hit}')"
+
+    if tool in SHELL_TOOLS:
+        cmd = tin.get("command") or ""
+        for r in active:
+            if r.type == "block_commands":
+                for pat in r.data.get("patterns") or []:
+                    try:
+                        if re.search(pat, cmd):
+                            return f"rule '{r.id}': command matches blocked pattern '{pat}'"
+                    except re.error:
+                        continue
+            elif r.type == "protect_branch" and _GIT_COMMIT_RE.search(cmd):
+                branch = _git_branch(cwd)
+                if branch and branch in (r.data.get("branches") or []):
+                    return (f"rule '{r.id}': commits/pushes on branch '{branch}' are blocked "
+                            f"— create a feature branch first")
+    return None
+
+
+def run_post_tool_use(rules: list[Rule], payload: dict) -> list[str]:
+    """Run after-edit commands (formatters). Returns notes; never blocks."""
+    tool = payload.get("tool_name") or ""
+    if tool not in EDIT_TOOLS:
+        return []
+    tin = payload.get("tool_input") or {}
+    fp = tin.get("file_path") or tin.get("notebook_path") or ""
+    if not fp:
+        return []
+    cwd = payload.get("cwd") or str(Path.cwd())
+    rel = _rel_posix(fp, cwd)
+    name = Path(fp).name
+    notes: list[str] = []
+    for r in rules:
+        if not r.enabled or r.type != "run_after_edit":
+            continue
+        glob = r.data.get("glob") or "*"
+        if not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(name, glob)):
+            continue
+        cmd = str(r.data.get("command", "")).replace("{file}", str(fp))
+        exe = (cmd.split() or [""])[0]
+        if not exe or not shutil.which(exe):
+            notes.append(f"rule '{r.id}': skipped ('{exe}' not found)")
+            continue
+        try:
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                                  timeout=120, shell=True)
+        except subprocess.TimeoutExpired:
+            notes.append(f"rule '{r.id}': timed out")
+            continue
+        if proc.returncode != 0:
+            tail = ((proc.stdout or "") + (proc.stderr or ""))[-_OUTPUT_TAIL:]
+            notes.append(f"rule '{r.id}': '{cmd}' failed:\n{tail}")
+    return notes
+
+
+def check_stop(rules: list[Rule], payload: dict) -> Optional[str]:
+    """Reason to block the agent from stopping, or None. Loop-guarded."""
+    if payload.get("stop_hook_active"):
+        return None  # we already blocked once this turn — never loop forever
+    cwd = payload.get("cwd") or str(Path.cwd())
+    for r in rules:
+        if not r.enabled or r.type != "require_before_stop":
+            continue
+        cmd = str(r.data.get("command", ""))
+        exe = (cmd.split() or [""])[0]
+        if not exe or not shutil.which(exe):
+            continue  # tool not installed -> rule can't apply here
+        try:
+            proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                                  timeout=300, shell=True)
+        except subprocess.TimeoutExpired:
+            return f"rule '{r.id}': '{cmd}' timed out — investigate before finishing"
+        if proc.returncode != 0:
+            tail = ((proc.stdout or "") + (proc.stderr or ""))[-_OUTPUT_TAIL:]
+            return (f"rule '{r.id}': '{cmd}' must pass before you finish. Output:\n{tail}")
+    return None
