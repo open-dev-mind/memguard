@@ -8,9 +8,11 @@ from memguard import bootstrap
 from memguard.db import DIR_NAME
 
 
-def _init(tmp_path):
+def _init(tmp_path, **kwargs):
+    """Init with `home` isolated under tmp_path so no test touches the real ~."""
     msgs: list[str] = []
-    bootstrap.init_project(tmp_path, msgs.append)
+    kwargs.setdefault("home", tmp_path / "home")
+    bootstrap.init_project(tmp_path, msgs.append, **kwargs)
     return msgs
 
 
@@ -24,6 +26,7 @@ def test_init_creates_everything(tmp_path):
     assert (tmp_path / ".gemini" / "settings.json").exists()
     assert (tmp_path / "CLAUDE.md").exists()
     assert (tmp_path / "GEMINI.md").exists()
+    assert (tmp_path / ".clinerules").exists()
 
 
 def test_init_is_idempotent(tmp_path):
@@ -32,7 +35,7 @@ def test_init_is_idempotent(tmp_path):
              for p in [tmp_path / ".mcp.json", tmp_path / ".claude" / "settings.json",
                        tmp_path / ".gemini" / "settings.json",
                        tmp_path / "CLAUDE.md", tmp_path / "GEMINI.md",
-                       tmp_path / ".gitignore"]}
+                       tmp_path / ".clinerules", tmp_path / ".gitignore"]}
     _init(tmp_path)
     for p, before in first.items():
         assert p.read_text(encoding="utf-8") == before
@@ -95,9 +98,58 @@ def test_gemini_md_block_appended_to_existing(tmp_path):
     assert "rules.yaml" in text  # manual enforcement instruction present
 
 
+def test_cline_settings_merged_when_cline_installed(tmp_path):
+    home = tmp_path / "home"
+    (home / ".cline" / "data").mkdir(parents=True)
+    _init(tmp_path)
+    path = home / ".cline" / "data" / "settings" / "cline_mcp_settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entry = data["mcpServers"]["memguard"]
+    assert entry["args"] == ["-m", "memguard", "serve"]
+    assert entry["autoApprove"] == ["memory_search", "memory_context"]
+    before = path.read_text(encoding="utf-8")
+    _init(tmp_path)
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_cline_legacy_merge_preserves_other_servers(tmp_path):
+    home = tmp_path / "home"
+    legacy = bootstrap._vscode_user_dir(home) / "globalStorage" / "saoudrizwan.claude-dev"
+    (legacy / "settings").mkdir(parents=True)
+    (legacy / "settings" / "cline_mcp_settings.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "x"}}}), encoding="utf-8")
+    _init(tmp_path)
+    data = json.loads(
+        (legacy / "settings" / "cline_mcp_settings.json").read_text(encoding="utf-8"))
+    assert set(data["mcpServers"]) == {"other", "memguard"}
+
+
+def test_cline_skipped_when_not_detected(tmp_path):
+    msgs = _init(tmp_path)
+    assert not (tmp_path / "home" / ".cline").exists()
+    assert any("skip" in m and "Cline" in m for m in msgs)
+
+
+def test_clinerules_block_mentions_project_dir(tmp_path):
+    _init(tmp_path)
+    text = (tmp_path / ".clinerules").read_text(encoding="utf-8")
+    assert bootstrap.MG_START in text
+    assert "project_dir" in text
+
+
+def test_clinerules_directory_gets_memguard_md(tmp_path):
+    (tmp_path / ".clinerules").mkdir()
+    (tmp_path / ".clinerules" / "own.md").write_text("keep me\n", encoding="utf-8")
+    _init(tmp_path)
+    assert bootstrap.MG_START in (
+        tmp_path / ".clinerules" / "memguard.md").read_text(encoding="utf-8")
+    assert (tmp_path / ".clinerules" / "own.md").read_text(encoding="utf-8") == "keep me\n"
+
+
 def test_style_fable_injected_into_all_three_files(tmp_path):
     msgs: list[str] = []
-    bootstrap.init_project(tmp_path, msgs.append, style="fable")
+    bootstrap.init_project(tmp_path, msgs.append, style="fable",
+                           home=tmp_path / "home")
     for name in ("CLAUDE.md", "GEMINI.md", "AGENTS.md"):
         text = (tmp_path / name).read_text(encoding="utf-8")
         assert bootstrap.MG_STYLE_START in text, name
@@ -108,10 +160,11 @@ def test_style_fable_injected_into_all_three_files(tmp_path):
 
 
 def test_style_is_idempotent_and_updates_only_its_block(tmp_path):
-    bootstrap.init_project(tmp_path, lambda _: None, style="fable")
+    home = tmp_path / "home"
+    bootstrap.init_project(tmp_path, lambda _: None, style="fable", home=home)
     before = {n: (tmp_path / n).read_text(encoding="utf-8")
               for n in ("CLAUDE.md", "GEMINI.md", "AGENTS.md")}
-    bootstrap.init_project(tmp_path, lambda _: None, style="fable")
+    bootstrap.init_project(tmp_path, lambda _: None, style="fable", home=home)
     for n, text in before.items():
         assert (tmp_path / n).read_text(encoding="utf-8") == text
 
@@ -125,7 +178,8 @@ def test_unknown_style_raises(tmp_path):
     import pytest
 
     with pytest.raises(ValueError, match="unknown style"):
-        bootstrap.init_project(tmp_path, lambda _: None, style="nope")
+        bootstrap.init_project(tmp_path, lambda _: None, style="nope",
+                               home=tmp_path / "home")
 
 
 def test_existing_config_and_rules_never_overwritten(tmp_path):

@@ -30,7 +30,8 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
 - [Integracja krok po kroku](#integracja-krok-po-kroku)
   - [Claude Code (pełna, automatyczna)](#1-claude-code--pełna-automatyczna)
   - [Antigravity / Gemini CLI (przez MCP)](#2-antigravity--gemini-cli--przez-mcp)
-  - [Codex CLI i inne narzędzia MCP](#3-codex-cli-i-inne-narzędzia-mcp)
+  - [Cline (VS Code, automatycznie)](#3-cline-vs-code--automatycznie)
+  - [Codex CLI i inne narzędzia MCP](#4-codex-cli-i-inne-narzędzia-mcp)
 - [Co dokładnie robi `memguard init`](#co-dokładnie-robi-memguard-init)
 - [Codzienne użycie — pamięć](#codzienne-użycie--pamięć)
 - [Codzienne użycie — reguły](#codzienne-użycie--reguły)
@@ -113,7 +114,23 @@ zwraca czytelny błąd, a narzędzia przyjmują parametr `project_dir` (agent po
 katalog projektu sam — instrukcja w `GEMINI.md` mu to mówi). Nigdy nie tworzy
 bazy poza projektem.
 
-### 3. Codex CLI i inne narzędzia MCP
+### 3. Cline (VS Code) — automatycznie
+
+Cline czyta serwery MCP z **globalnego** pliku per-użytkownik, nie z projektu.
+`memguard init` wykrywa instalację Cline i dokłada wpis sam:
+
+- Cline ≥ 4: `~/.cline/data/settings/cline_mcp_settings.json`,
+- Cline ≤ 3.x: `<VS Code>/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`.
+
+Wpis dostaje `autoApprove` dla narzędzi tylko-do-odczytu (`memory_search`,
+`memory_context`); `memory_add` wymaga zatwierdzenia. Instrukcje projektowe
+lądują w `.clinerules` (albo `.clinerules/memguard.md`, gdy masz katalog) —
+w tym wskazówka, by agent podawał `project_dir`, bo serwer globalny nie zna
+katalogu roboczego. Po init przeładuj okno VS Code. Gdy Cline nie jest
+zainstalowany, init pomija ten krok (`skip Cline`), a `.clinerules` i tak
+powstaje — przyda się członkom zespołu używającym Cline.
+
+### 4. Codex CLI i inne narzędzia MCP
 
 Analogicznie — każde narzędzie z obsługą serwerów MCP stdio dostaje pamięć tym samym
 wpisem (`command: python`, `args: ["-m","memguard","serve"]`). Przykład dla Codex CLI
@@ -143,8 +160,10 @@ nadpisuje Twoich ustawień):
 | `.mcp.json` | dokłada serwer `memguard` obok Twoich (Claude Code czyta ten plik) |
 | `.claude/settings.json` | dokłada 5 hooków (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) obok Twoich |
 | `.gemini/settings.json` | dokłada serwer `memguard` obok Twoich (Gemini CLI czyta ten plik) |
+| Globalne ustawienia Cline | dokłada serwer `memguard` do `cline_mcp_settings.json` (tylko gdy Cline jest zainstalowany; plik jest per-użytkownik, poza projektem) |
 | `CLAUDE.md` | wstawia blok między `<!-- MEMGUARD:START/END -->` (aktualizuje tylko ten blok): kiedy szukać, kiedy zapisywać |
 | `GEMINI.md` | jw. dla Gemini CLI / Antigravity + instrukcja ręcznego egzekwowania `rules.yaml` (brak hooków w tych CLI) |
+| `.clinerules` | jw. dla Cline + instrukcja podawania `project_dir` (serwer globalny); gdy `.clinerules` jest katalogiem, powstaje `memguard.md` w środku |
 | `.gitignore` | dokłada `.memguard/memory.db*` (baza jest lokalna; config i reguły commitujesz) |
 
 Odinstalowanie = usunięcie tych wpisów i katalogu `.memguard/`.

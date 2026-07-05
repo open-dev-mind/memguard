@@ -1,15 +1,17 @@
 """`memguard init` — wire MemGuard into a project, non-destructively.
 
 Creates `.memguard/` (db + config + rules), registers the MCP server in
-`.mcp.json` (Claude) and `.gemini/settings.json` (Gemini CLI / Antigravity),
-registers hooks in `.claude/settings.json`, adds a marked block to CLAUDE.md
-and GEMINI.md, and extends .gitignore. Every merge is idempotent and never
+`.mcp.json` (Claude), `.gemini/settings.json` (Gemini CLI / Antigravity) and
+Cline's global settings (when Cline is installed), registers hooks in
+`.claude/settings.json`, adds a marked block to CLAUDE.md, GEMINI.md and
+`.clinerules`, and extends .gitignore. Every merge is idempotent and never
 overwrites user content — run it as often as you like.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -99,6 +101,18 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 {_MEMORY_USAGE_LINES}
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
   hard constraint. There are no enforcement hooks in this CLI — YOU are the
+  enforcement.
+{MG_END}"""
+
+CLINE_RULES_BLOCK = f"""{MG_START}
+## MemGuard (memory + rules)
+Persistent project memory via the `memguard` MCP server (`memory_search`,
+`memory_add`, `memory_context`):
+{_MEMORY_USAGE_LINES}
+- The server is registered globally, outside this project — pass `project_dir`
+  (this project's absolute root path) with every memguard tool call.
+- Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
+  hard constraint. There are no enforcement hooks in this editor — YOU are the
   enforcement.
 {MG_END}"""
 
@@ -225,6 +239,47 @@ def _merge_gemini_settings(target: Path, echo: Callable[[str], None]) -> None:
     echo("  merge  .gemini/settings.json (+ memguard MCP server)")
 
 
+def _vscode_user_dir(home: Path) -> Path:
+    if sys.platform == "win32":
+        return home / "AppData" / "Roaming" / "Code" / "User"
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Code" / "User"
+    return home / ".config" / "Code" / "User"
+
+
+def _cline_settings_paths(home: Path) -> list[Path]:
+    """Cline's MCP config is global (per-user), not per-project — return the
+    settings file for every Cline install found, empty when Cline is absent."""
+    found: list[Path] = []
+    core = home / ".cline" / "data"  # Cline >= 4 (cline-core)
+    if core.is_dir():
+        found.append(core / "settings" / "cline_mcp_settings.json")
+    legacy = _vscode_user_dir(home) / "globalStorage" / "saoudrizwan.claude-dev"
+    if legacy.is_dir():  # Cline <= 3.x (VS Code extension storage)
+        found.append(legacy / "settings" / "cline_mcp_settings.json")
+    return found
+
+
+def _merge_cline_settings(home: Path, echo: Callable[[str], None]) -> None:
+    paths = _cline_settings_paths(home)
+    if not paths:
+        echo("  skip   Cline global settings (Cline not detected)")
+        return
+    for path in paths:
+        data = _load_json(path)
+        servers = data.setdefault("mcpServers", {})
+        if "memguard" in servers:
+            echo(f"  keep   {path} (memguard already registered)")
+            continue
+        servers["memguard"] = {
+            "command": "python", "args": ["-m", "memguard", "serve"],
+            "disabled": False,
+            "autoApprove": ["memory_search", "memory_context"],
+        }
+        _dump_json(path, data)
+        echo(f"  merge  {path} (+ memguard MCP server)")
+
+
 def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
     path = target / ".gitignore"
     existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -261,8 +316,16 @@ def _inject_md_block(path: Path, block: str, echo: Callable[[str], None],
         echo(f"  keep   {path.name} ({label} current)")
 
 
+def _inject_cline_rules(target: Path, echo: Callable[[str], None]) -> None:
+    """Cline reads `.clinerules` as a single file or as a directory of .md files."""
+    path = target / ".clinerules"
+    if path.is_dir():
+        path = path / "memguard.md"
+    _inject_md_block(path, CLINE_RULES_BLOCK, echo)
+
+
 def init_project(target: Path, echo: Callable[[str], None],
-                 style: str | None = None) -> None:
+                 style: str | None = None, home: Path | None = None) -> None:
     """Idempotent, non-destructive project wiring."""
     if style is not None and style not in STYLE_BLOCKS:
         raise ValueError(f"unknown style '{style}' (available: {', '.join(STYLE_BLOCKS)})")
@@ -278,9 +341,11 @@ def init_project(target: Path, echo: Callable[[str], None],
     _merge_mcp_json(target, echo)
     _merge_claude_settings(target, echo)
     _merge_gemini_settings(target, echo)
+    _merge_cline_settings(home or Path.home(), echo)
     _merge_gitignore(target, echo)
     _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)
+    _inject_cline_rules(target, echo)
     if style:
         for name in STYLE_FILES:
             _inject_md_block(target / name, STYLE_BLOCKS[style], echo,

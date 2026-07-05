@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from memguard import db
 from memguard.config import DEFAULTS
+
+
+@pytest.fixture(autouse=True)
+def fake_home(tmp_path, monkeypatch):
+    """No test may touch the real user home (the Cline merge is global)."""
+    home = tmp_path / "fake-home"
+    monkeypatch.setattr(Path, "home", lambda *_: home)
+    return home
 
 
 @pytest.fixture()
