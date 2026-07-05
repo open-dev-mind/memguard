@@ -149,6 +149,13 @@ nadpisuje Twoich ustawień):
 
 Odinstalowanie = usunięcie tych wpisów i katalogu `.memguard/`.
 
+**Opcjonalnie: wspólny styl pracy dla wszystkich agentów.** `memguard init --style fable`
+wstrzykuje dodatkowo blok stylu (osobne markery `MEMGUARD:STYLE`) do `CLAUDE.md`,
+`GEMINI.md` **i `AGENTS.md`** (standard czytany m.in. przez Codex i Cursor): odpowiedź
+zaczynaj od wyniku, pytanie ≠ zlecenie zmiany, weryfikuj przed "gotowe", ponawiaj tylko
+z nową informacją, przed nadpisaniem spójrz na cel. Jeden kontrakt zachowań dla każdego
+modelu, który czyta którykolwiek z tych plików.
+
 ---
 
 ## Codzienne użycie — pamięć

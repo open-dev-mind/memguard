@@ -32,11 +32,18 @@ def cli() -> None:
 
 @cli.command()
 @click.argument("target", type=click.Path(), default=".")
-def init(target: str) -> None:
+@click.option("--style", default=None,
+              help="Also inject a working-style block (e.g. 'fable') into "
+                   "CLAUDE.md, GEMINI.md and AGENTS.md.")
+def init(target: str, style: str | None) -> None:
     """Wire MemGuard into TARGET project (default: current directory)."""
-    from memguard.bootstrap import init_project  # noqa: PLC0415 - keep startup light
+    from memguard.bootstrap import STYLE_BLOCKS, init_project  # noqa: PLC0415
 
-    init_project(Path(target), click.echo)
+    if style is not None and style not in STYLE_BLOCKS:
+        raise click.BadParameter(
+            f"unknown style '{style}' (available: {', '.join(STYLE_BLOCKS)})",
+            param_hint="--style")
+    init_project(Path(target), click.echo, style=style)
 
 
 # --------------------------------------------------------------------------- #

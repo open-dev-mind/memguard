@@ -95,6 +95,39 @@ def test_gemini_md_block_appended_to_existing(tmp_path):
     assert "rules.yaml" in text  # manual enforcement instruction present
 
 
+def test_style_fable_injected_into_all_three_files(tmp_path):
+    msgs: list[str] = []
+    bootstrap.init_project(tmp_path, msgs.append, style="fable")
+    for name in ("CLAUDE.md", "GEMINI.md", "AGENTS.md"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        assert bootstrap.MG_STYLE_START in text, name
+        assert "Lead with the outcome" in text, name
+    # memory block coexists with the style block (separate markers)
+    claude = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert bootstrap.MG_START in claude and bootstrap.MG_STYLE_START in claude
+
+
+def test_style_is_idempotent_and_updates_only_its_block(tmp_path):
+    bootstrap.init_project(tmp_path, lambda _: None, style="fable")
+    before = {n: (tmp_path / n).read_text(encoding="utf-8")
+              for n in ("CLAUDE.md", "GEMINI.md", "AGENTS.md")}
+    bootstrap.init_project(tmp_path, lambda _: None, style="fable")
+    for n, text in before.items():
+        assert (tmp_path / n).read_text(encoding="utf-8") == text
+
+
+def test_no_style_means_no_agents_md(tmp_path):
+    _init(tmp_path)
+    assert not (tmp_path / "AGENTS.md").exists()
+
+
+def test_unknown_style_raises(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="unknown style"):
+        bootstrap.init_project(tmp_path, lambda _: None, style="nope")
+
+
 def test_existing_config_and_rules_never_overwritten(tmp_path):
     (tmp_path / DIR_NAME).mkdir()
     (tmp_path / DIR_NAME / "rules.yaml").write_text("rules: []\n", encoding="utf-8")

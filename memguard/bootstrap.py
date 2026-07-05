@@ -19,6 +19,8 @@ from memguard.rules import RULES_NAME
 
 MG_START = "<!-- MEMGUARD:START -->"
 MG_END = "<!-- MEMGUARD:END -->"
+MG_STYLE_START = "<!-- MEMGUARD:STYLE:START -->"
+MG_STYLE_END = "<!-- MEMGUARD:STYLE:END -->"
 
 DEFAULT_CONFIG_YAML = """\
 # MemGuard config — safe defaults; every key is optional.
@@ -99,6 +101,45 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
   hard constraint. There are no enforcement hooks in this CLI — YOU are the
   enforcement.
 {MG_END}"""
+
+# Optional working-style blocks (`memguard init --style <name>`). Injected into
+# CLAUDE.md, GEMINI.md and AGENTS.md so every agent reading any of the three
+# gets the same behavioral contract. Environment-neutral on purpose: personal
+# preferences (language, tool names) belong in the user's global rules files.
+STYLE_BLOCKS: dict[str, str] = {
+    "fable": f"""{MG_STYLE_START}
+## Working style
+Communication:
+- Lead with the outcome: the first sentence answers "what happened / what did
+  you find"; supporting detail after.
+- Readable beats terse: shorten by selecting what matters (drop what does not
+  change the reader's next step), not by compressing into fragments or arrow
+  chains. Complete sentences.
+- Report faithfully: failing tests → say so with the output; skipped step →
+  say so; verified done → state it plainly, no hedging.
+
+Behavior:
+- A question or problem description is NOT a change request: deliver the
+  assessment and stop; change code only when asked.
+- Reversible and in scope → act without asking. Stop only for destructive
+  actions or genuine scope changes.
+- Do not end the turn on a plan or a promise ("I'll…") — do that work now.
+- Do not re-derive facts already established in the conversation or reopen
+  decisions the user already made; recommend one option, don't survey.
+- Retry only with NEW information: diagnose the root cause first; same error
+  5× → stop and ask the user.
+- Before overwriting/deleting anything: look at the target first; if reality
+  contradicts assumptions, surface it instead of proceeding.
+- Before claiming "done": actually run/exercise the change.
+
+Code:
+- Match the surrounding code: idiom, naming, comment density.
+- Comments only for constraints the code cannot show — never "what the next
+  line does" or why a change is correct.
+{MG_STYLE_END}""",
+}
+
+STYLE_FILES = ("CLAUDE.md", "GEMINI.md", "AGENTS.md")
 
 _HOOK_CMD = "python -m memguard hook "
 
@@ -196,16 +237,18 @@ def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
     echo(f"  merge  .gitignore (+{len(missing)} lines)")
 
 
-def _inject_md_block(path: Path, block: str, echo: Callable[[str], None]) -> None:
-    """Write/update the marked MemGuard block in an instructions file."""
+def _inject_md_block(path: Path, block: str, echo: Callable[[str], None],
+                     start: str = MG_START, end: str = MG_END,
+                     label: str = "MemGuard block") -> None:
+    """Write/update a marked block in an instructions file."""
     if not path.exists():
         path.write_text(block + "\n", encoding="utf-8")
-        echo(f"  write  {path.name} (MemGuard block)")
+        echo(f"  write  {path.name} ({label})")
         return
     text = path.read_text(encoding="utf-8")
-    if MG_START in text and MG_END in text:
-        head, _, rest = text.partition(MG_START)
-        _, _, tail = rest.partition(MG_END)
+    if start in text and end in text:
+        head, _, rest = text.partition(start)
+        _, _, tail = rest.partition(end)
         new = head + block + tail
         action = "update"
     else:
@@ -213,13 +256,16 @@ def _inject_md_block(path: Path, block: str, echo: Callable[[str], None]) -> Non
         action = "append"
     if new != text:
         path.write_text(new, encoding="utf-8")
-        echo(f"  {action} {path.name} (MemGuard block)")
+        echo(f"  {action} {path.name} ({label})")
     else:
-        echo(f"  keep   {path.name} (block current)")
+        echo(f"  keep   {path.name} ({label} current)")
 
 
-def init_project(target: Path, echo: Callable[[str], None]) -> None:
+def init_project(target: Path, echo: Callable[[str], None],
+                 style: str | None = None) -> None:
     """Idempotent, non-destructive project wiring."""
+    if style is not None and style not in STYLE_BLOCKS:
+        raise ValueError(f"unknown style '{style}' (available: {', '.join(STYLE_BLOCKS)})")
     target = target.resolve()
     mg = target / db.DIR_NAME
     mg.mkdir(parents=True, exist_ok=True)
@@ -235,4 +281,9 @@ def init_project(target: Path, echo: Callable[[str], None]) -> None:
     _merge_gitignore(target, echo)
     _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)
+    if style:
+        for name in STYLE_FILES:
+            _inject_md_block(target / name, STYLE_BLOCKS[style], echo,
+                             start=MG_STYLE_START, end=MG_STYLE_END,
+                             label=f"style block '{style}'")
     echo("Done. Restart your AI CLI session in this folder to load the MCP server + hooks.")
