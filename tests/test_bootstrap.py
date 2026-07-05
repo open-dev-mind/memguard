@@ -21,14 +21,18 @@ def test_init_creates_everything(tmp_path):
     assert (tmp_path / DIR_NAME / "rules.yaml").exists()
     assert (tmp_path / ".mcp.json").exists()
     assert (tmp_path / ".claude" / "settings.json").exists()
+    assert (tmp_path / ".gemini" / "settings.json").exists()
     assert (tmp_path / "CLAUDE.md").exists()
+    assert (tmp_path / "GEMINI.md").exists()
 
 
 def test_init_is_idempotent(tmp_path):
     _init(tmp_path)
     first = {p: p.read_text(encoding="utf-8")
              for p in [tmp_path / ".mcp.json", tmp_path / ".claude" / "settings.json",
-                       tmp_path / "CLAUDE.md", tmp_path / ".gitignore"]}
+                       tmp_path / ".gemini" / "settings.json",
+                       tmp_path / "CLAUDE.md", tmp_path / "GEMINI.md",
+                       tmp_path / ".gitignore"]}
     _init(tmp_path)
     for p, before in first.items():
         assert p.read_text(encoding="utf-8") == before
@@ -69,6 +73,26 @@ def test_claude_md_block_updates_between_markers(tmp_path):
     assert "old block" not in text
     assert "intro" in text and "tail" in text
     assert text.count(bootstrap.MG_START) == 1
+
+
+def test_gemini_settings_merge_preserves_other_servers(tmp_path):
+    (tmp_path / ".gemini").mkdir()
+    (tmp_path / ".gemini" / "settings.json").write_text(
+        json.dumps({"theme": "dark", "mcpServers": {"other": {"command": "x"}}}),
+        encoding="utf-8")
+    _init(tmp_path)
+    data = json.loads((tmp_path / ".gemini" / "settings.json").read_text(encoding="utf-8"))
+    assert data["theme"] == "dark"
+    assert set(data["mcpServers"]) == {"other", "memguard"}
+
+
+def test_gemini_md_block_appended_to_existing(tmp_path):
+    (tmp_path / "GEMINI.md").write_text("# Project rules\n\nkeep me\n", encoding="utf-8")
+    _init(tmp_path)
+    text = (tmp_path / "GEMINI.md").read_text(encoding="utf-8")
+    assert "keep me" in text
+    assert bootstrap.MG_START in text
+    assert "rules.yaml" in text  # manual enforcement instruction present
 
 
 def test_existing_config_and_rules_never_overwritten(tmp_path):

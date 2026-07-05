@@ -1,9 +1,10 @@
 """`memguard init` — wire MemGuard into a project, non-destructively.
 
 Creates `.memguard/` (db + config + rules), registers the MCP server in
-`.mcp.json`, registers hooks in `.claude/settings.json`, adds a short block to
-CLAUDE.md between markers, and extends .gitignore. Every merge is idempotent
-and never overwrites user content — run it as often as you like.
+`.mcp.json` (Claude) and `.gemini/settings.json` (Gemini CLI / Antigravity),
+registers hooks in `.claude/settings.json`, adds a marked block to CLAUDE.md
+and GEMINI.md, and extends .gitignore. Every merge is idempotent and never
+overwrites user content — run it as often as you like.
 """
 
 from __future__ import annotations
@@ -70,13 +71,33 @@ rules:
     command: "python -m pytest -q"
 """
 
+_MEMORY_USAGE_LINES = """\
+- BEFORE starting any non-trivial task: `memory_search` (or `memory_context`) —
+  do not re-derive prior decisions or conventions from scratch.
+- SAVE with `memory_add` (one concise fact per call) the moment you:
+  fix a non-obvious bug (save the root cause), choose a library/architecture
+  (save the decision + why), establish a convention, or the user states a
+  preference.
+- Do NOT save what the code, config or git history already shows.
+  Memory is shared by all AI tools working on this project."""
+
 CLAUDE_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
-- Persistent project memory is available via MCP tools: `memory_search` (use before
-  assuming prior decisions), `memory_add` (save every durable decision/convention),
-  `memory_context` (budgeted overview). Memory is shared by all AI tools here.
+Persistent project memory via MCP tools (`memory_search`, `memory_add`,
+`memory_context`):
+{_MEMORY_USAGE_LINES}
 - Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
   is blocked, adjust the approach instead of retrying the same call.
+{MG_END}"""
+
+GEMINI_MD_BLOCK = f"""{MG_START}
+## MemGuard (memory + rules)
+Persistent project memory via the `memguard` MCP server (`memory_search`,
+`memory_add`, `memory_context`):
+{_MEMORY_USAGE_LINES}
+- Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
+  hard constraint. There are no enforcement hooks in this CLI — YOU are the
+  enforcement.
 {MG_END}"""
 
 _HOOK_CMD = "python -m memguard hook "
@@ -150,6 +171,19 @@ def _merge_claude_settings(target: Path, echo: Callable[[str], None]) -> None:
         echo("  keep   .claude/settings.json (hooks already registered)")
 
 
+def _merge_gemini_settings(target: Path, echo: Callable[[str], None]) -> None:
+    """Gemini CLI reads `mcpServers` from `.gemini/settings.json`, not `.mcp.json`."""
+    path = target / ".gemini" / "settings.json"
+    data = _load_json(path)
+    servers = data.setdefault("mcpServers", {})
+    if "memguard" in servers:
+        echo("  keep   .gemini/settings.json (memguard already registered)")
+        return
+    servers["memguard"] = {"command": "python", "args": ["-m", "memguard", "serve"]}
+    _dump_json(path, data)
+    echo("  merge  .gemini/settings.json (+ memguard MCP server)")
+
+
 def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
     path = target / ".gitignore"
     existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -162,26 +196,26 @@ def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
     echo(f"  merge  .gitignore (+{len(missing)} lines)")
 
 
-def _inject_claude_md(target: Path, echo: Callable[[str], None]) -> None:
-    path = target / "CLAUDE.md"
+def _inject_md_block(path: Path, block: str, echo: Callable[[str], None]) -> None:
+    """Write/update the marked MemGuard block in an instructions file."""
     if not path.exists():
-        path.write_text(CLAUDE_MD_BLOCK + "\n", encoding="utf-8")
-        echo("  write  CLAUDE.md (MemGuard block)")
+        path.write_text(block + "\n", encoding="utf-8")
+        echo(f"  write  {path.name} (MemGuard block)")
         return
     text = path.read_text(encoding="utf-8")
     if MG_START in text and MG_END in text:
         head, _, rest = text.partition(MG_START)
         _, _, tail = rest.partition(MG_END)
-        new = head + CLAUDE_MD_BLOCK + tail
+        new = head + block + tail
         action = "update"
     else:
-        new = text.rstrip() + "\n\n" + CLAUDE_MD_BLOCK + "\n"
+        new = text.rstrip() + "\n\n" + block + "\n"
         action = "append"
     if new != text:
         path.write_text(new, encoding="utf-8")
-        echo(f"  {action} CLAUDE.md (MemGuard block)")
+        echo(f"  {action} {path.name} (MemGuard block)")
     else:
-        echo("  keep   CLAUDE.md (block current)")
+        echo(f"  keep   {path.name} (block current)")
 
 
 def init_project(target: Path, echo: Callable[[str], None]) -> None:
@@ -197,6 +231,8 @@ def init_project(target: Path, echo: Callable[[str], None]) -> None:
     echo(f"  ready  {db.DIR_NAME}/{db.DB_NAME}")
     _merge_mcp_json(target, echo)
     _merge_claude_settings(target, echo)
+    _merge_gemini_settings(target, echo)
     _merge_gitignore(target, echo)
-    _inject_claude_md(target, echo)
+    _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
+    _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)
     echo("Done. Restart your AI CLI session in this folder to load the MCP server + hooks.")

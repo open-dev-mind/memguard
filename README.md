@@ -89,8 +89,14 @@ Przy pierwszym użyciu MCP Claude Code zapyta o zgodę na serwer `memguard` — 
 
 Pamięć (MCP) działa w pełni; hooki recall/reguł są na razie tylko dla Claude Code.
 
-W konfiguracji MCP narzędzia (Gemini CLI: `~/.gemini/settings.json`, Antigravity:
-ustawienia MCP w IDE) dodaj:
+**Gemini CLI — automatycznie.** `memguard init` dokłada serwer do
+`.gemini/settings.json` projektu i wstawia blok instrukcji do `GEMINI.md`
+(kiedy szukać, kiedy zapisywać, reguły z `rules.yaml` jako twarde ograniczenia).
+Wystarczy restart sesji w folderze projektu.
+
+**Antigravity IDE — jeden krok globalny, raz na maszynę.** Antigravity czyta
+serwery MCP z konfiguracji globalnej, nie z projektu. Dodaj wpis w ustawieniach
+MCP IDE (albo wprost w `~/.gemini/antigravity/mcp_config.json`):
 
 ```json
 {
@@ -100,14 +106,12 @@ ustawienia MCP w IDE) dodaj:
 }
 ```
 
-Serwer sam znajduje `.memguard/` szukając w górę od katalogu roboczego — jeden wpis
-globalny wystarcza dla wszystkich projektów. Do `GEMINI.md` warto wkleić 2 linijki:
-
-```markdown
-## Pamięć projektu (MemGuard)
-Przed założeniami wołaj narzędzie MCP `memory_search`; każdą trwałą decyzję/konwencję
-zapisuj przez `memory_add`. Pamięć jest wspólna dla wszystkich narzędzi AI w projekcie.
-```
+Od tej pory **każdy** projekt po `memguard init` działa też w Antigravity —
+instrukcje bierze z projektowego `GEMINI.md`. Serwer znajduje `.memguard/`
+szukając w górę od katalogu roboczego agenta; gdy startuje z cwd poza projektem,
+zwraca czytelny błąd, a narzędzia przyjmują parametr `project_dir` (agent poda
+katalog projektu sam — instrukcja w `GEMINI.md` mu to mówi). Nigdy nie tworzy
+bazy poza projektem.
 
 ### 3. Codex CLI i inne narzędzia MCP
 
@@ -138,7 +142,9 @@ nadpisuje Twoich ustawień):
 | `.memguard/rules.yaml` | tworzy z sensownym startem (nie rusza istniejącego) |
 | `.mcp.json` | dokłada serwer `memguard` obok Twoich (Claude Code czyta ten plik) |
 | `.claude/settings.json` | dokłada 5 hooków (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) obok Twoich |
-| `CLAUDE.md` | wstawia krótki blok między `<!-- MEMGUARD:START/END -->` (aktualizuje tylko ten blok) |
+| `.gemini/settings.json` | dokłada serwer `memguard` obok Twoich (Gemini CLI czyta ten plik) |
+| `CLAUDE.md` | wstawia blok między `<!-- MEMGUARD:START/END -->` (aktualizuje tylko ten blok): kiedy szukać, kiedy zapisywać |
+| `GEMINI.md` | jw. dla Gemini CLI / Antigravity + instrukcja ręcznego egzekwowania `rules.yaml` (brak hooków w tych CLI) |
 | `.gitignore` | dokłada `.memguard/memory.db*` (baza jest lokalna; config i reguły commitujesz) |
 
 Odinstalowanie = usunięcie tych wpisów i katalogu `.memguard/`.
@@ -252,8 +258,9 @@ Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[l
 ## Praca zespołowa
 
 - **Commituj:** `.memguard/rules.yaml`, `.memguard/config.yaml`, `.mcp.json`,
-  `.claude/settings.json`, blok w `CLAUDE.md` — reguły i integracja obowiązują
-  każdego klona repo od pierwszej sesji.
+  `.claude/settings.json`, `.gemini/settings.json`, bloki w `CLAUDE.md` i
+  `GEMINI.md` — reguły i integracja obowiązują każdego klona repo od pierwszej
+  sesji.
 - **Nie commituj:** `.memguard/memory.db*` (jest w `.gitignore`) — pamięć jest lokalna.
   Chcesz współdzielić pamięć zespołowo? Na dziś: eksport przez
   `memguard context --budget=5000 > MEMORY_SNAPSHOT.md` i commit snapshotu.
@@ -266,6 +273,12 @@ Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[l
 Zrestartuj sesję CLI w folderze projektu (MCP ładuje się na starcie). W Claude Code
 sprawdź `/mcp` — serwer `memguard` ma być na liście. Upewnij się, że `python -m memguard --version`
 działa w tym samym środowisku Pythona, którego używa CLI.
+
+**Narzędzia zwracają "no .memguard/ found … run `memguard init`".**
+Serwer wystartował z katalogu poza projektem (typowe przy globalnej rejestracji,
+np. w Antigravity). Agent powinien powtórzyć wywołanie z `project_dir` ustawionym
+na katalog projektu — instrukcja w `GEMINI.md` mu to podpowiada. Jeśli projekt
+faktycznie nie ma `.memguard/`, odpal `memguard init`.
 
 **Hook nic nie wstrzykuje po moim prompcie.**
 To zwykle poprawne: recall milczy, gdy nie ma trafień, prompt jest krótszy niż 12 znaków
@@ -294,7 +307,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 85 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 91 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
