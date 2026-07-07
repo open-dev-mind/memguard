@@ -1,11 +1,12 @@
 """`memguard init` — wire MemGuard into a project, non-destructively.
 
 Creates `.memguard/` (db + config + rules), registers the MCP server in
-`.mcp.json` (Claude), `.gemini/settings.json` (Gemini CLI / Antigravity) and
-Cline's global settings (when Cline is installed), registers hooks in
-`.claude/settings.json`, adds a marked block to CLAUDE.md, GEMINI.md and
-`.clinerules`, and extends .gitignore. Every merge is idempotent and never
-overwrites user content — run it as often as you like.
+`.mcp.json` (Claude), `.gemini/settings.json` (Gemini CLI), Antigravity's
+global `~/.gemini/*/mcp_config.json` variants and Cline's global settings
+(when those tools are installed), registers hooks in `.claude/settings.json`,
+adds a marked block to CLAUDE.md, GEMINI.md and `.clinerules`, and extends
+.gitignore. Every merge is idempotent and never overwrites user content —
+run it as often as you like.
 """
 
 from __future__ import annotations
@@ -83,7 +84,10 @@ _MEMORY_USAGE_LINES = """\
   (save the decision + why), establish a convention, or the user states a
   preference.
 - Do NOT save what the code, config or git history already shows.
-  Memory is shared by all AI tools working on this project."""
+  Memory is shared by all AI tools working on this project.
+- BEFORE reporting a task finished: if you made any decision along the way,
+  confirm it is saved (memory_add) — an unsaved decision is lost for the
+  next session and for every other tool."""
 
 CLAUDE_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
@@ -148,7 +152,15 @@ Behavior:
   implementation; if a test looks wrong, stop and ask.
 - Work only inside this project's directory; do not read or compare sibling
   projects unless explicitly asked.
-- Before claiming "done": actually run/exercise the change.
+- Before claiming "done": actually run/exercise the change. "Tests pass" is
+  not "it works": when the change has a runnable surface (page, CLI, server),
+  run it and look at real output at least once.
+- Never state an environment fact (a file exists, a config value, a tool is
+  available) that you have not checked in this session.
+- Open questions do not disappear: a conflict or concern surfaced earlier
+  stays in every status report until the user decides it.
+- Clean up after yourself: stop processes you started, delete scratch files
+  you created — leave only the deliverable in the tree.
 
 Code:
 - Match the surrounding code: idiom, naming, comment density.
@@ -284,6 +296,31 @@ def _merge_cline_settings(home: Path, echo: Callable[[str], None]) -> None:
         echo(f"  merge  {path} (+ memguard MCP server)")
 
 
+def _antigravity_mcp_paths(home: Path) -> list[Path]:
+    """Antigravity's global MCP config moved across versions (IDE 1.x, 2.0,
+    CLI) — return every variant present on this machine, empty when absent."""
+    base = home / ".gemini"
+    return [base / sub / "mcp_config.json"
+            for sub in ("config", "antigravity", "antigravity-ide")
+            if (base / sub).is_dir()]
+
+
+def _merge_antigravity_settings(home: Path, echo: Callable[[str], None]) -> None:
+    paths = _antigravity_mcp_paths(home)
+    if not paths:
+        echo("  skip   Antigravity MCP config (Antigravity not detected)")
+        return
+    for path in paths:
+        data = _load_json(path)
+        servers = data.setdefault("mcpServers", {})
+        if "memguard" in servers:
+            echo(f"  keep   {path} (memguard already registered)")
+            continue
+        servers["memguard"] = {"command": "python", "args": ["-m", "memguard", "serve"]}
+        _dump_json(path, data)
+        echo(f"  merge  {path} (+ memguard MCP server)")
+
+
 def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
     path = target / ".gitignore"
     existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -346,6 +383,7 @@ def init_project(target: Path, echo: Callable[[str], None],
     _merge_claude_settings(target, echo)
     _merge_gemini_settings(target, echo)
     _merge_cline_settings(home or Path.home(), echo)
+    _merge_antigravity_settings(home or Path.home(), echo)
     _merge_gitignore(target, echo)
     _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)

@@ -130,6 +130,31 @@ def test_cline_skipped_when_not_detected(tmp_path):
     assert any("skip" in m and "Cline" in m for m in msgs)
 
 
+def test_antigravity_merged_into_every_variant(tmp_path):
+    home = tmp_path / "home"
+    for sub in ("config", "antigravity-ide"):
+        (home / ".gemini" / sub).mkdir(parents=True)
+    (home / ".gemini" / "antigravity-ide" / "mcp_config.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "x"}}}), encoding="utf-8")
+    _init(tmp_path)
+    for sub in ("config", "antigravity-ide"):
+        path = home / ".gemini" / sub / "mcp_config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["mcpServers"]["memguard"]["args"] == ["-m", "memguard", "serve"]
+    ide = json.loads((home / ".gemini" / "antigravity-ide" / "mcp_config.json")
+                     .read_text(encoding="utf-8"))
+    assert set(ide["mcpServers"]) == {"other", "memguard"}
+    before = (home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8")
+    _init(tmp_path)
+    assert (home / ".gemini" / "config" / "mcp_config.json").read_text(
+        encoding="utf-8") == before
+
+
+def test_antigravity_skipped_when_not_detected(tmp_path):
+    msgs = _init(tmp_path)
+    assert any("skip" in m and "Antigravity" in m for m in msgs)
+
+
 def test_clinerules_block_mentions_project_dir(tmp_path):
     _init(tmp_path)
     text = (tmp_path / ".clinerules").read_text(encoding="utf-8")
