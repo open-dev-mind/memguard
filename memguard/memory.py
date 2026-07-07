@@ -245,6 +245,40 @@ def stats(conn: sqlite3.Connection) -> dict:
     return {"total": total, "embedded": embedded, "by_type": by_type}
 
 
+def reembed(
+    conn: sqlite3.Connection,
+    *,
+    cfg: Optional[dict] = None,
+    only_missing: bool = True,
+    batch_size: int = 32,
+) -> tuple[int, int]:
+    """(Re)compute embeddings; returns (updated, considered).
+
+    only_missing=True backfills rows stored without a vector (added keyless);
+    False refreshes everything — needed after switching embedding models,
+    because vectors from different models live in incomparable spaces.
+    Batches are committed as they go, so a mid-run EmbedError keeps progress.
+    """
+    cfg = cfg or load_config()
+    sql = "SELECT id, content FROM memories"
+    if only_missing:
+        sql += " WHERE embedding IS NULL"
+    rows = conn.execute(sql).fetchall()
+    updated = 0
+    for i in range(0, len(rows), batch_size):
+        chunk = rows[i:i + batch_size]
+        vecs = embed_texts([r["content"] for r in chunk], input_type="passage", cfg=cfg)
+        if vecs is None:  # provider resolved to none
+            break
+        conn.executemany(
+            "UPDATE memories SET embedding = ? WHERE id = ?",
+            [(vec_to_blob(v), r["id"]) for r, v in zip(chunk, vecs)],
+        )
+        conn.commit()
+        updated += len(chunk)
+    return updated, len(rows)
+
+
 def gc_candidates(conn: sqlite3.Connection, older_days: int) -> list[sqlite3.Row]:
     """Old, never/rarely-recalled memories (preview; deletion is explicit)."""
     return conn.execute(

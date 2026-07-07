@@ -1,11 +1,14 @@
 """Config (`.memguard/config.yaml`) with safe defaults + a tiny .env loader.
 
 Missing file or missing keys never raise — callers always get a complete dict.
+Invalid YAML doesn't raise either, but it warns on stderr: silently falling
+back to defaults hides typos (e.g. a duplicated `model:` key) from the user.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
@@ -60,11 +63,19 @@ def load_config(start: Optional[Path] = None) -> dict[str, Any]:
         return _deep_merge(DEFAULTS, {})
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError:
+    except yaml.YAMLError as exc:
+        _warn_ignored(path, exc)
         loaded = {}
     if not isinstance(loaded, dict):
+        _warn_ignored(path, "top level is not a mapping")
         loaded = {}
     return _deep_merge(DEFAULTS, loaded)
+
+
+def _warn_ignored(path: Path, problem: object) -> None:
+    # ASCII only: Windows consoles often run a legacy codepage on stderr
+    print(f"[memguard] ignoring {path} ({' '.join(str(problem).split())}) - using defaults",
+          file=sys.stderr)
 
 
 def load_dotenv(start: Optional[Path] = None) -> Optional[Path]:
@@ -79,6 +90,13 @@ def load_dotenv(start: Optional[Path] = None) -> Optional[Path]:
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, _, val = line.partition("=")
-                os.environ.setdefault(key.strip(), val.split("#", 1)[0].strip())
+                val = val.strip()
+                # dotenv-style quoting: a quoted value is taken verbatim
+                # (no inline-comment split — '#' may be part of a secret)
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+                    val = val[1:-1]
+                else:
+                    val = val.split("#", 1)[0].strip()
+                os.environ.setdefault(key.strip(), val)
             return env_path
     return None

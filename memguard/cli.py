@@ -2,7 +2,7 @@
 
 Subcommands:
   init     — wire memory + rules into a project (idempotent)
-  add / search / context / stats / gc — work with memory by hand
+  add / search / context / stats / reembed / gc — work with memory by hand
   serve    — run the MCP server (stdio) for AI CLIs
   hook     — hook dispatcher used by .claude/settings.json (not for humans)
   rules    — show / validate .memguard/rules.yaml
@@ -111,6 +111,27 @@ def stats() -> None:
     click.echo(f"total: {st['total']}  embedded: {st['embedded']}")
     for t, n in st["by_type"].items():
         click.echo(f"  {t:<14} {n}")
+
+
+@cli.command()
+@click.option("--all", "do_all", is_flag=True,
+              help="Re-embed every memory, not just vectorless ones "
+                   "(use after switching embedding models).")
+def reembed(do_all) -> None:
+    """Compute embeddings for memories stored without them."""
+    from memguard.embed import EmbedError, resolve_provider  # noqa: PLC0415
+
+    cfg = load_config()
+    if resolve_provider(cfg) == "none":
+        raise click.ClickException(
+            "no embedding provider (set NVIDIA_API_KEY or embedding.provider)")
+    conn = db.connect()
+    try:
+        updated, total = mem.reembed(conn, cfg=cfg, only_missing=not do_all)
+    except EmbedError as exc:
+        raise click.ClickException(f"embedding failed: {exc}") from exc
+    click.echo(f"embedded {updated}/{total}"
+               + ("" if do_all else " vectorless memorie(s)"))
 
 
 @cli.command()

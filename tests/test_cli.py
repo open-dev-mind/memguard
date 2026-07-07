@@ -42,6 +42,13 @@ def test_context_command(root):
     assert "sqlite" in r.output
 
 
+def test_reembed_requires_provider(root, monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "")  # keep a stray parent .env from re-adding it
+    _invoke(["add", "keyless memory", "--no-embed"])
+    r = CliRunner().invoke(cli, ["reembed"])
+    assert r.exit_code != 0 and "provider" in r.output
+
+
 def test_gc_preview_default(root):
     _invoke(["add", "fresh memory", "--no-embed"])
     r = _invoke(["gc", "--older-than", "90d"])

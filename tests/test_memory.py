@@ -102,6 +102,39 @@ def test_stats_counts(conn, cfg):
     assert st["total"] == 2 and st["by_type"]["decision"] == 1
 
 
+def test_reembed_backfills_vectorless(conn, cfg, monkeypatch):
+    _add(conn, "stored keyless", cfg=cfg)
+    rid, _ = _add(conn, "already vectorised", cfg=cfg)
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (vec_to_blob([9.0, 9.0]), rid))
+    conn.commit()
+    monkeypatch.setattr(memory, "embed_texts",
+                        lambda texts, input_type, cfg: [[1.0, 0.0] for _ in texts])
+    assert memory.reembed(conn, cfg=cfg) == (1, 1)
+    assert memory.stats(conn)["embedded"] == 2
+    # the pre-existing vector was left alone
+    row = conn.execute("SELECT embedding FROM memories WHERE id = ?", (rid,)).fetchone()
+    assert row["embedding"] == vec_to_blob([9.0, 9.0])
+
+
+def test_reembed_all_refreshes_everything(conn, cfg, monkeypatch):
+    rid, _ = _add(conn, "vector from the old model", cfg=cfg)
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (vec_to_blob([9.0, 9.0]), rid))
+    conn.commit()
+    monkeypatch.setattr(memory, "embed_texts",
+                        lambda texts, input_type, cfg: [[1.0, 0.0] for _ in texts])
+    assert memory.reembed(conn, cfg=cfg, only_missing=False) == (1, 1)
+    row = conn.execute("SELECT embedding FROM memories WHERE id = ?", (rid,)).fetchone()
+    assert row["embedding"] == vec_to_blob([1.0, 0.0])
+
+
+def test_reembed_without_provider_is_noop(conn, cfg):
+    _add(conn, "stays vectorless", cfg=cfg)
+    assert memory.reembed(conn, cfg=cfg) == (0, 1)
+    assert memory.stats(conn)["embedded"] == 0
+
+
 def test_gc_preview_and_delete(conn, cfg):
     rid, _ = _add(conn, "ancient unused memory", cfg=cfg)
     conn.execute("UPDATE memories SET created_at = datetime('now', '-200 days') WHERE id = ?",
