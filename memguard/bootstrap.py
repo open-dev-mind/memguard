@@ -144,6 +144,10 @@ Behavior:
   5× → stop and ask the user.
 - Before overwriting/deleting anything: look at the target first; if reality
   contradicts assumptions, surface it instead of proceeding.
+- Existing tests are the specification: never rewrite them to fit your
+  implementation; if a test looks wrong, stop and ask.
+- Work only inside this project's directory; do not read or compare sibling
+  projects unless explicitly asked.
 - Before claiming "done": actually run/exercise the change.
 
 Code:
