@@ -107,6 +107,18 @@ def db_path(start: Optional[Path] = None) -> Path:
     return base / DIR_NAME / DB_NAME
 
 
+def user_root() -> Path:
+    """The user-scoped store lives in `~/.memguard/` (shared across every
+    project). `MEMGUARD_HOME` overrides the home dir (tests, non-standard setups)."""
+    home = os.environ.get("MEMGUARD_HOME")
+    base = Path(home).expanduser() if home else Path.home()
+    return base / DIR_NAME
+
+
+def user_db_path() -> Path:
+    return user_root() / DB_NAME
+
+
 # Columns added to `memories` after 0.1.0. CREATE TABLE IF NOT EXISTS never
 # alters an existing table, so DBs created earlier need these backfilled.
 _MEMORIES_ADDED_COLUMNS = {

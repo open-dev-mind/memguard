@@ -184,8 +184,10 @@ komendy przydają się w konkretnych momentach:
 
 ```powershell
 memguard add "Auth przez JWT, nie sesje" --type=decision    # dopisz decyzję ręcznie
+memguard add "Zawsze ruff przed commitem" --scope=user      # pamięć osobista (~/.memguard, wszystkie projekty)
 memguard add --from-file PLAN.md --type=decision            # zrzut planu przed /clear
-memguard search "auth" --mode=hybrid                        # co pamiętamy o auth?
+memguard search "auth" --mode=hybrid                        # co pamiętamy o auth? (projekt + user)
+memguard search "auth" --scope=project                      # tylko pamięć tego repo
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
@@ -194,6 +196,14 @@ memguard gc --older-than=90d --commit                       # …i kasacja
 ```
 
 Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `pattern` · `preference`.
+
+**Dwa zakresy pamięci.** Domyślnie wspomnienie trafia do pamięci **projektu**
+(`<repo>/.memguard/`, współdzielonej z zespołem). `--scope=user` zapisuje je do
+Twojej pamięci **użytkownika** (`~/.memguard/`, wspólnej dla wszystkich Twoich
+projektów) — na osobiste konwencje i preferencje. Odczyt (`search`, `context`,
+automatyczny recall, narzędzia MCP) domyślnie łączy oba zakresy i oznacza trafienia
+z pamięci użytkownika etykietą `[user]`; `--scope=project|user` zawęża. Pole
+`MEMGUARD_HOME` nadpisuje lokalizację pamięci użytkownika.
 
 **Jak pamięć trafia do agenta (i ile kosztuje):**
 

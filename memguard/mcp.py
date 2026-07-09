@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from memguard import __version__, db, memory, worklog
+from memguard import __version__, db, memory, scopes, worklog
 from memguard.config import load_config, load_dotenv
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -35,6 +35,18 @@ _PROJECT_DIR_PROP = {
     ),
 }
 
+_READ_SCOPE_PROP = {
+    "type": "string", "enum": ["both", "project", "user"], "default": "both",
+    "description": ("Which store to read: 'project' (this repo), 'user' (your ~/.memguard, "
+                    "shared across all projects), or 'both' (default)."),
+}
+
+_WRITE_SCOPE_PROP = {
+    "type": "string", "enum": ["project", "user"], "default": "project",
+    "description": ("Where to store it: 'project' (this repo, shared with the team) or "
+                    "'user' (~/.memguard — your own convention/preference across all projects)."),
+}
+
 TOOLS = [
     {
         "name": "memory_search",
@@ -50,6 +62,7 @@ TOOLS = [
                 "limit": {"type": "integer", "default": 5, "minimum": 1, "maximum": 25},
                 "type": {"type": "string", "enum": memory.MEMORY_TYPES,
                          "description": "Optional filter by memory type."},
+                "scope": _READ_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
             "required": ["query"],
@@ -79,6 +92,7 @@ TOOLS = [
                     "description": ("Optional: tie this memory to code so it can be flagged when "
                                     "orphaned — a glob ('src/auth/*.py') or 'grep:PATTERN'."),
                 },
+                "scope": _WRITE_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
             "required": ["content"],
@@ -95,6 +109,7 @@ TOOLS = [
             "properties": {
                 "new_id": {"type": "integer", "description": "The memory that stays."},
                 "old_id": {"type": "integer", "description": "The memory it replaces."},
+                "scope": _WRITE_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
             "required": ["new_id", "old_id"],
@@ -112,6 +127,7 @@ TOOLS = [
             "properties": {
                 "query": {"type": "string"},
                 "budget": {"type": "integer", "default": 1500, "minimum": 100},
+                "scope": _READ_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
         },
@@ -199,6 +215,26 @@ def _text_result(text: str, *, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+def _tag(rows, scope: str) -> list[dict]:
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["scope"] = scope
+        out.append(d)
+    return out
+
+
+def _with_user(fn):
+    """Run *fn* against the global ~/.memguard store; None when it doesn't exist."""
+    uc = scopes.user_conn()
+    if uc is None:
+        return None
+    try:
+        return fn(uc)
+    finally:
+        uc.close()
+
+
 def _resolve_root(args: dict) -> Path:
     """Project root for this call: explicit `project_dir` beats cwd walk-up.
 
@@ -240,38 +276,76 @@ def _call_tool(name: str, args: dict, conn=None) -> dict:
 
 def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
     if name == "memory_search":
-        rows = memory.search(conn, args["query"], limit=int(args.get("limit", 5)),
-                             mtype=args.get("type"), cfg=cfg)
+        scope = args.get("scope", "both")
+        limit = int(args.get("limit", 5))
+        rows: list[dict] = []
+        if scope in ("project", "both"):
+            rows += _tag(memory.search(conn, args["query"], limit=limit,
+                                       mtype=args.get("type"), cfg=cfg), "project")
+        if scope in ("user", "both"):
+            urows = _with_user(lambda uc: _tag(
+                memory.search(uc, args["query"], limit=limit,
+                              mtype=args.get("type"), cfg=cfg), "user"))
+            if urows:
+                rows += urows
         if not rows:
             return _text_result("No matching memories.")
-        lines = [f"- [{r['type']}] (#{r['id']}) " + " ".join(r["content"].split())
-                 for r in rows]
+        lines = []
+        for r in rows:
+            tag = "" if r["scope"] == "project" else "[user] "
+            lines.append(f"- {tag}[{r['type']}] (#{r['id']}) " + " ".join(r["content"].split()))
         return _text_result("\n".join(lines))
     if name == "memory_add":
+        scope = args.get("scope", "project")
+        target, close = (scopes.user_conn(create=True), True) if scope == "user" else (conn, False)
         warns: list[str] = []
         near: list[tuple] = []
-        rowid, embedded = memory.add_memory(
-            conn, args["content"], args.get("type", "decision"),
-            tags=args.get("tags"), cfg=cfg, warn=warns.append,
-            source_tool=_CLIENT_NAME or "mcp",
-            supersedes=args.get("supersedes"), anchor=args.get("anchor"),
-            on_near=lambda row, score: near.append((row, score)))
+        try:
+            rowid, embedded = memory.add_memory(
+                target, args["content"], args.get("type", "decision"),
+                tags=args.get("tags"), cfg=cfg, warn=warns.append,
+                source_tool=_CLIENT_NAME or "mcp",
+                supersedes=args.get("supersedes"), anchor=args.get("anchor"),
+                on_near=lambda row, score: near.append((row, score)))
+        finally:
+            if close:
+                target.close()
+        where = " in user memory" if scope == "user" else ""
         note = " (FTS only)" if not embedded else ""
         suffix = f" [{'; '.join(warns)}]" if warns else ""
         hint = ""
         if near:
             row, score = near[0]
             hint = (f" Note: {int(score * 100)}% similar to #{row['id']}; if this replaces it, "
-                    f"call memory_supersede(new_id={rowid}, old_id={row['id']}).")
-        return _text_result(f"Saved memory #{rowid}{note}.{suffix}{hint}")
+                    f"call memory_supersede(new_id={rowid}, old_id={row['id']}, scope={scope}).")
+        return _text_result(f"Saved memory #{rowid}{where}{note}.{suffix}{hint}")
     if name == "memory_supersede":
-        memory.mark_supersedes(conn, int(args["new_id"]), int(args["old_id"]))
+        scope = args.get("scope", "project")
+        target, close = (scopes.user_conn(), True) if scope == "user" else (conn, False)
+        if target is None:
+            return _text_result("No user memory store yet.", is_error=True)
+        try:
+            memory.mark_supersedes(target, int(args["new_id"]), int(args["old_id"]))
+        finally:
+            if close:
+                target.close()
         return _text_result(f"#{args['new_id']} now supersedes #{args['old_id']} "
                             "(the old memory drops out of recall).")
     if name == "memory_context":
-        block = memory.build_context(conn, budget=int(args.get("budget", 1500)),
-                                     query=args.get("query"), cfg=cfg)
-        return _text_result(block or "Memory is empty.")
+        scope = args.get("scope", "both")
+        budget = int(args.get("budget", 1500))
+        blocks: list[str] = []
+        if scope in ("project", "both"):
+            b = memory.build_context(conn, budget=budget, query=args.get("query"),
+                                     cfg=cfg, header="# Project memory")
+            if b:
+                blocks.append(b)
+        if scope in ("user", "both"):
+            b = _with_user(lambda uc: memory.build_context(
+                uc, budget=budget, query=args.get("query"), cfg=cfg, header="# User memory"))
+            if b:
+                blocks.append(b)
+        return _text_result("\n\n".join(blocks) or "Memory is empty.")
     if name == "handoff_get":
         row = worklog.get_handoff(conn)
         if row is None:

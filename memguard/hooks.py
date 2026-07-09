@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from memguard import db, memory, report, rules, verify, worklog
+from memguard import db, memory, report, rules, scopes, verify, worklog
 from memguard.config import load_config
 from memguard.tokens import count_tokens
 
@@ -127,33 +127,27 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
     prompt = (payload.get("prompt") or "").strip()
     if len(prompt) < int(rc.get("min_prompt_chars", 12)) or prompt.startswith("/"):
         return ""
-    try:
-        conn = _connect(root)
-    except FileNotFoundError:
+    rows = scopes.search(root, prompt, mode="fts", limit=int(rc.get("limit", 3)),
+                         cfg=cfg, scope="both", touch=True, match_any=True)
+    if not rows:
         return ""
-    try:
-        rows = memory.search(conn, prompt, mode="fts", limit=int(rc.get("limit", 3)),
-                             cfg=cfg, touch_hits=True, match_any=True)
-        if not rows:
-            return ""
-        budget = int(rc.get("budget_tokens", 500))
-        lines = ["<memguard-recall>Possibly relevant project memory:"]
-        used = count_tokens(lines[0])
-        kept = 0
-        for r in rows:
-            line = f"- [{r['type']}] " + " ".join(r["content"].split())
-            t = count_tokens(line)
-            if used + t > budget:
-                break
-            lines.append(line)
-            used += t
-            kept += 1
-        if not kept:
-            return ""
-        lines.append("</memguard-recall>")
-        return "\n".join(lines)
-    finally:
-        conn.close()
+    budget = int(rc.get("budget_tokens", 500))
+    lines = ["<memguard-recall>Possibly relevant memory (project + your ~/.memguard):"]
+    used = count_tokens(lines[0])
+    kept = 0
+    for r in rows:
+        tag = "" if r["scope"] == "project" else "[user] "
+        line = f"- {tag}[{r['type']}] " + " ".join(r["content"].split())
+        t = count_tokens(line)
+        if used + t > budget:
+            break
+        lines.append(line)
+        used += t
+        kept += 1
+    if not kept:
+        return ""
+    lines.append("</memguard-recall>")
+    return "\n".join(lines)
 
 
 def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:

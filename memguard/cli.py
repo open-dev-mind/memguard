@@ -101,20 +101,28 @@ def doctor(do_fix: bool, no_probe: bool) -> None:
               help="Mark this as replacing memory #N (which drops out of recall).")
 @click.option("--anchor", default=None,
               help="Tie this memory to code (glob 'src/auth/*.py' or 'grep:PATTERN').")
-def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor) -> None:
+@click.option("--scope", type=click.Choice(["project", "user"]), default="project",
+              help="Where to store it: this project, or your ~/.memguard (all projects).")
+def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, scope) -> None:
     """Save a memory."""
+    from memguard import scopes  # noqa: PLC0415
+
     if from_file:
         content = Path(from_file).read_text(encoding="utf-8")
     if not content or not content.strip():
         raise click.ClickException("provide CONTENT or --from-file")
-    conn = db.connect()
+    try:
+        conn = scopes.write_conn(db.find_root(), scope)
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
     near: list[tuple] = []
     rowid, embedded = mem.add_memory(
         conn, content, mtype, project=project, tags=tags, cfg=load_config(),
         embed=not no_embed, warn=lambda m: click.echo(f"[warn] {m}", err=True),
         source_tool="cli", supersedes=supersedes, anchor=anchor,
         on_near=lambda row, score: near.append((row, score)))
-    click.echo(f"saved #{rowid}" + ("" if embedded else " (FTS only)"))
+    where = "" if scope == "project" else " [user]"
+    click.echo(f"saved #{rowid}{where}" + ("" if embedded else " (FTS only)"))
     for row, score in near:
         click.echo(f"  note: {int(score * 100)}% similar to #{row['id']} "
                    f"([{row['type']}] {' '.join(row['content'].split())[:60]}) - "
@@ -137,28 +145,35 @@ def supersede(new_id, old_id) -> None:
 @click.option("--limit", default=5)
 @click.option("--type", "mtype", type=click.Choice(mem.MEMORY_TYPES), default=None)
 @click.option("--project", default=None)
-def search(query, mode, limit, mtype, project) -> None:
-    """Search memory."""
-    conn = db.connect()
-    rows = mem.search(conn, query, mode=mode, limit=limit, mtype=mtype,
-                      project=project, cfg=load_config())
+@click.option("--scope", type=click.Choice(["both", "project", "user"]), default="both",
+              help="Which store(s) to search (default: both project and ~/.memguard).")
+def search(query, mode, limit, mtype, project, scope) -> None:
+    """Search memory (project + your ~/.memguard by default)."""
+    from memguard import scopes  # noqa: PLC0415
+
+    rows = scopes.search(db.find_root(), query, mode=mode, limit=limit, mtype=mtype,
+                         project=project, cfg=load_config(), scope=scope)
     if not rows:
         click.echo("(no hits)")
         return
     for r in rows:
-        click.echo(f"#{r['id']:<4} [{r['type']}] " + " ".join(r["content"].split()))
+        click.echo(f"({r['scope']}) #{r['id']:<4} [{r['type']}] " + " ".join(r["content"].split()))
 
 
 @cli.command()
 @click.option("--budget", default=None, type=int, help="Token budget (default from config).")
 @click.option("--query", default=None, help="Focus the block on a topic.")
 @click.option("--project", default=None)
-def context(budget, query, project) -> None:
+@click.option("--scope", type=click.Choice(["both", "project", "user"]), default="both",
+              help="Which store(s) to include (default: both project and ~/.memguard).")
+def context(budget, query, project, scope) -> None:
     """Print a token-budgeted context block (for hooks or manual pasting)."""
+    from memguard import scopes  # noqa: PLC0415
+
     cfg = load_config()
-    conn = db.connect()
-    block = mem.build_context(conn, budget=budget or cfg["context"]["default_budget"],
-                              query=query, project=project, cfg=cfg)
+    block = scopes.build_context(db.find_root(),
+                                 budget=budget or cfg["context"]["default_budget"],
+                                 query=query, project=project, cfg=cfg, scope=scope)
     if block:
         click.echo(block)
 
