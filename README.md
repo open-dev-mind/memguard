@@ -257,6 +257,15 @@ rules:
     type: require_before_stop
     enabled: false
     command: "python -m pytest -q"
+
+  - id: tests-are-the-spec           # nie pozwól przepisywać istniejących testów
+    type: protect_tests
+    enabled: false
+    paths: ["**/test_*.py", "**/*_test.py", "tests/**"]
+
+  - id: stay-in-project              # blokuj edycje plików poza katalogiem projektu
+    type: confine_to_project
+    enabled: false
 ```
 
 | Typ | Zdarzenie | Efekt |
@@ -266,6 +275,8 @@ rules:
 | `protect_branch` | przed `git commit/push` | blokada na wskazanych gałęziach |
 | `run_after_edit` | po edycji pliku | komenda (np. formatter); `{file}` = ścieżka |
 | `require_before_stop` | gdy agent chce skończyć | musi przejść komenda, inaczej pracuje dalej (z bezpiecznikiem przeciw pętli) |
+| `protect_tests` | przed edycją testu | blok, gdy Write nadpisuje istniejący plik testowy albo Edit zmienia istniejącą funkcję testową (testy = specyfikacja) |
+| `confine_to_project` | przed edycją pliku | blok edycji poza katalogiem projektu |
 
 Podgląd i walidacja: `memguard rules show` · `memguard rules check`.
 

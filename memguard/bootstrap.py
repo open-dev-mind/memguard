@@ -76,6 +76,15 @@ rules:
     type: require_before_stop
     enabled: false
     command: "python -m pytest -q"
+
+  - id: tests-are-the-spec       # hard version of the fable "tests are the spec" line
+    type: protect_tests
+    enabled: false
+    paths: ["**/test_*.py", "**/*_test.py", "tests/**", "**/*.test.*", "**/*.spec.*"]
+
+  - id: stay-in-project          # hard version of the fable "stay in this project" line
+    type: confine_to_project
+    enabled: false
 """
 
 _MEMORY_USAGE_LINES = """\

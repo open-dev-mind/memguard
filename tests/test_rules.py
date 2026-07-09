@@ -199,3 +199,73 @@ def test_stop_skips_missing_tool(tmp_path, monkeypatch):
     monkeypatch.setattr(rules.shutil, "which", lambda _x: None)
     r = [Rule("tests", "require_before_stop", data={"command": "notinstalled -q"})]
     assert rules.check_stop(r, {"cwd": str(tmp_path)}) is None
+
+
+# --- protect_tests ---
+
+def test_protect_tests_blocks_write_over_existing(tmp_path):
+    tf = tmp_path / "tests" / "test_x.py"
+    tf.parent.mkdir()
+    tf.write_text("def test_a(): assert True", encoding="utf-8")
+    r = [Rule("spec", "protect_tests", data={"paths": ["tests/**"]})]
+    deny = rules.check_pre_tool_use(r, _payload("Write", {"file_path": str(tf)}, tmp_path))
+    assert deny and "spec" in deny
+
+
+def test_protect_tests_allows_new_test_file(tmp_path):
+    r = [Rule("spec", "protect_tests", data={"paths": ["tests/**"]})]
+    assert rules.check_pre_tool_use(
+        r, _payload("Write", {"file_path": str(tmp_path / "tests" / "test_new.py")},
+                    tmp_path)) is None
+
+
+def test_protect_tests_blocks_edit_of_existing_test(tmp_path):
+    tf = tmp_path / "tests" / "test_x.py"
+    r = [Rule("spec", "protect_tests", data={"paths": ["tests/**"]})]
+    deny = rules.check_pre_tool_use(r, _payload(
+        "Edit", {"file_path": str(tf), "old_string": "def test_a():\n    assert 1 == 1"},
+        tmp_path))
+    assert deny and "spec" in deny
+
+
+def test_protect_tests_allows_non_test_edit(tmp_path):
+    tf = tmp_path / "tests" / "test_x.py"
+    r = [Rule("spec", "protect_tests", data={"paths": ["tests/**"]})]
+    # editing a non-test region (no test signature in the removed text) is fine
+    assert rules.check_pre_tool_use(r, _payload(
+        "Edit", {"file_path": str(tf), "old_string": "import os"}, tmp_path)) is None
+
+
+def test_protect_tests_ignores_non_test_paths(tmp_path):
+    r = [Rule("spec", "protect_tests", data={"paths": ["tests/**"]})]
+    assert rules.check_pre_tool_use(r, _payload(
+        "Write", {"file_path": str(tmp_path / "src" / "main.py")}, tmp_path)) is None
+
+
+# --- confine_to_project ---
+
+def test_confine_blocks_edit_outside_root(tmp_path):
+    r = [Rule("stay", "confine_to_project")]
+    outside = tmp_path.parent / "other-project" / "x.py"
+    deny = rules.check_pre_tool_use(
+        r, _payload("Edit", {"file_path": str(outside)}, tmp_path), root=tmp_path)
+    assert deny and "stay" in deny
+
+
+def test_confine_allows_edit_inside_root(tmp_path):
+    r = [Rule("stay", "confine_to_project")]
+    inside = tmp_path / "src" / "x.py"
+    assert rules.check_pre_tool_use(
+        r, _payload("Edit", {"file_path": str(inside)}, tmp_path), root=tmp_path) is None
+
+
+# --- validation of the new types ---
+
+def test_validate_new_rule_types(root):
+    rules.rules_path(root).write_text(
+        "rules:\n"
+        "  - id: t\n    type: protect_tests\n"          # missing 'paths'
+        "  - id: c\n    type: confine_to_project\n",     # needs no params -> ok
+        encoding="utf-8")
+    problems = rules.validate_rules(root)
+    assert len(problems) == 1 and "t: missing 'paths'" in problems[0]

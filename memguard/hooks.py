@@ -155,7 +155,7 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
     try:
         root = _root_for(payload)
         if event == "pre-tool-use":
-            reason = rules.check_pre_tool_use(rules.load_rules(root), payload)
+            reason = rules.check_pre_tool_use(rules.load_rules(root), payload, root=root)
             if reason:
                 _record_rule_fires(root, [reason], "block")
                 return (2, "", f"MemGuard blocked this: {reason}")

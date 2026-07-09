@@ -10,6 +10,8 @@ Rule types:
   protect_branch       — deny `git commit/push` while on listed branches
   run_after_edit       — run a command (formatter) after edits to matching files
   require_before_stop  — a command must pass before the agent may end its turn
+  protect_tests        — deny edits that rewrite existing tests (tests are the spec)
+  confine_to_project   — deny edits to files outside the project directory
 """
 
 from __future__ import annotations
@@ -28,9 +30,11 @@ from memguard.db import DIR_NAME
 
 RULES_NAME = "rules.yaml"
 RULE_TYPES = {"block_paths", "block_commands", "protect_branch",
-              "run_after_edit", "require_before_stop"}
+              "run_after_edit", "require_before_stop",
+              "protect_tests", "confine_to_project"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash", "PowerShell"}
+_DEFAULT_TEST_MARKERS = ("def test", "func Test", "it(", "test(", "describe(")
 _GIT_COMMIT_RE = re.compile(r"\bgit\b[^|;&]*\b(commit|push)\b")
 _OUTPUT_TAIL = 800
 
@@ -83,13 +87,15 @@ def validate_rules(root: Path) -> list[str]:
     required = {
         "block_paths": "paths", "block_commands": "patterns", "protect_branch": "branches",
         "run_after_edit": "command", "require_before_stop": "command",
+        "protect_tests": "paths",  # confine_to_project needs no params
     }
     for r in load_rules(root):
         if r.type not in RULE_TYPES:
             problems.append(f"{r.id}: unknown type '{r.type}'")
             continue
-        if not r.data.get(required[r.type]):
-            problems.append(f"{r.id}: missing '{required[r.type]}'")
+        req = required.get(r.type)
+        if req and not r.data.get(req):
+            problems.append(f"{r.id}: missing '{req}'")
         if r.type == "block_commands":
             for pat in r.data.get("patterns") or []:
                 try:
@@ -133,22 +139,60 @@ def _git_branch(cwd: str) -> Optional[str]:
 # event evaluation
 # --------------------------------------------------------------------------- #
 
-def check_pre_tool_use(rules: list[Rule], payload: dict) -> Optional[str]:
+def _outside_project(fp: str, boundary: str) -> bool:
+    try:
+        Path(fp).resolve().relative_to(Path(boundary).resolve())
+        return False
+    except (ValueError, OSError):
+        return True
+
+
+def _protect_tests_reason(rule: Rule, tool: str, tin: dict, fp: str, cwd: str) -> Optional[str]:
+    if not _path_matches(fp, rule.data.get("paths") or [], cwd):
+        return None
+    markers = rule.data.get("markers") or _DEFAULT_TEST_MARKERS
+    if tool == "Write":
+        # a full-file Write over an existing test file rewrites tests wholesale
+        try:
+            exists = Path(fp).exists()
+        except OSError:
+            exists = False
+        if exists:
+            return (f"rule '{rule.id}': '{fp}' is an existing test file - tests are the "
+                    "spec; add new tests instead of rewriting them, or ask first")
+        return None
+    olds = ([e.get("old_string") or "" for e in (tin.get("edits") or [])]
+            if tool == "MultiEdit" else [tin.get("old_string") or ""])
+    if any(mk in old for old in olds for mk in markers):
+        return (f"rule '{rule.id}': this edit rewrites an existing test in '{fp}' - tests "
+                "are the spec; if a test looks wrong, stop and ask instead of changing it")
+    return None
+
+
+def check_pre_tool_use(rules: list[Rule], payload: dict,
+                       root: Optional[Path] = None) -> Optional[str]:
     """Deny reason for this tool call, or None to allow."""
     tool = payload.get("tool_name") or ""
     tin = payload.get("tool_input") or {}
     cwd = payload.get("cwd") or str(Path.cwd())
+    boundary = str(root) if root is not None else cwd
     active = [r for r in rules if r.enabled]
 
     if tool in EDIT_TOOLS:
         fp = tin.get("file_path") or tin.get("notebook_path") or ""
         if fp:
             for r in active:
-                if r.type != "block_paths":
-                    continue
-                hit = _path_matches(fp, r.data.get("paths") or [], cwd)
-                if hit:
-                    return f"rule '{r.id}': editing '{fp}' is blocked (pattern '{hit}')"
+                if r.type == "block_paths":
+                    hit = _path_matches(fp, r.data.get("paths") or [], cwd)
+                    if hit:
+                        return f"rule '{r.id}': editing '{fp}' is blocked (pattern '{hit}')"
+                elif r.type == "confine_to_project" and _outside_project(fp, boundary):
+                    return (f"rule '{r.id}': '{fp}' is outside the project directory "
+                            f"({boundary}) - work only inside this project")
+                elif r.type == "protect_tests":
+                    reason = _protect_tests_reason(r, tool, tin, fp, cwd)
+                    if reason:
+                        return reason
 
     if tool in SHELL_TOOLS:
         cmd = tin.get("command") or ""
@@ -164,7 +208,7 @@ def check_pre_tool_use(rules: list[Rule], payload: dict) -> Optional[str]:
                 branch = _git_branch(cwd)
                 if branch and branch in (r.data.get("branches") or []):
                     return (f"rule '{r.id}': commits/pushes on branch '{branch}' are blocked "
-                            f"— create a feature branch first")
+                            f"- create a feature branch first")
     return None
 
 
