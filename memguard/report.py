@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from memguard import rules as rules_mod
-
-_ACTIVE = "id NOT IN (SELECT supersedes_id FROM memories WHERE supersedes_id IS NOT NULL)"
+from memguard.memory import _ACTIVE  # one definition of "active" for the whole codebase
 
 
 def record_rule_event(conn: sqlite3.Connection, rule_id: str, kind: str) -> None:

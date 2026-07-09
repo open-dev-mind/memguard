@@ -76,6 +76,28 @@ def test_cli_add_user_and_search(root):
     assert "(no hits)" in _invoke(["search", "ruff", "--mode", "fts", "--scope", "project"]).stdout
 
 
+def test_cli_supersede_user_scope(root):
+    """`supersede --scope user` must hit the user store, not the project DB."""
+    a = _add_user("old habit")
+    b = _add_user("new habit")
+    out = _invoke(["supersede", str(b), str(a), "--scope", "user"]).stdout
+    assert "[user]" in out
+    uc = scopes.user_conn()
+    row = uc.execute("SELECT supersedes_id FROM memories WHERE id = ?", (b,)).fetchone()
+    uc.close()
+    assert row["supersedes_id"] == a
+    # project store untouched (it doesn't even exist as a row source here)
+    pconn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    assert pconn.execute(
+        "SELECT COUNT(*) AS n FROM memories WHERE supersedes_id IS NOT NULL"
+    ).fetchone()["n"] == 0
+
+
+def test_cli_supersede_user_scope_without_store_errors(root):
+    r = CliRunner(mix_stderr=False).invoke(cli, ["supersede", "2", "1", "--scope", "user"])
+    assert r.exit_code != 0 and "no user store" in r.stderr
+
+
 # --- recall hook sees user memory ------------------------------------------ #
 
 def test_recall_includes_user_memory(root):

@@ -14,6 +14,7 @@ doctor would green-light a registration `init` never actually writes.
 
 from __future__ import annotations
 
+import glob as _glob
 import os
 import re
 from dataclasses import dataclass
@@ -197,7 +198,12 @@ def _anchor_orphaned(root: Path, anchor: str) -> bool:
         except re.error:
             return False  # a broken regex isn't an orphan — not this check's job
         return not _grep_hit(root, rx)
-    return not any(root.glob(anchor))
+    try:
+        return not any(root.glob(anchor))
+    except (ValueError, NotImplementedError):
+        # Path.glob rejects non-relative patterns; agents do save absolute
+        # anchors, so resolve those with stdlib glob instead of crashing doctor
+        return not _glob.glob(anchor)
 
 
 def _check_anchors(root: Path, conn) -> Check:

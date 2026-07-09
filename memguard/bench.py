@@ -142,7 +142,9 @@ def _validate(where: str, doc: dict) -> None:
 def run(specs: list[dict], *, mode: str = "hybrid", limit: int = 5,
         cfg: Optional[dict] = None) -> BenchResult:
     """Seed each spec into a temp DB and score its probes. Never touches real DBs."""
-    cfg = cfg or {}
+    # a truthy offline default: {} would make add_memory/search fall back to
+    # load_config() (and resolve_provider would KeyError on 'embedding')
+    cfg = cfg or {"embedding": {"provider": "none"}}
     embed = mode != "fts" and resolve_provider(cfg) != "none"
     results: list[SpecResult] = []
     for spec in specs:

@@ -97,6 +97,13 @@ def test_no_claim_no_warning(tmp_path):
     assert verify.verify_claims(payload, _ON) is None
 
 
+def test_filename_mention_is_not_a_claim(tmp_path):
+    """Editing memory.py is not saving a memory — must not trip the check."""
+    payload = _transcript(tmp_path, _user("go"),
+                          _assistant("Done. I added a helper in memory.py and ran tests."))
+    assert verify.verify_claims(payload, _ON) is None
+
+
 # --- hook integration ------------------------------------------------------ #
 
 def test_stop_hook_blocks_on_mismatch(root, tmp_path):

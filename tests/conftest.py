@@ -12,9 +12,11 @@ from memguard.config import DEFAULTS
 
 @pytest.fixture(autouse=True)
 def fake_home(tmp_path, monkeypatch):
-    """No test may touch the real user home (the Cline merge is global)."""
+    """No test may touch the real user home (the Cline merge is global).
+    MEMGUARD_HOME is cleared too — it beats Path.home() in db.user_root()."""
     home = tmp_path / "fake-home"
     monkeypatch.setattr(Path, "home", lambda *_: home)
+    monkeypatch.delenv("MEMGUARD_HOME", raising=False)
     return home
 
 

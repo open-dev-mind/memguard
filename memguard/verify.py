@@ -25,8 +25,10 @@ from typing import Optional
 # with no matching tool call this turn is a mismatch.
 _CATEGORIES = {
     "a memory": {
+        # the (?!\.[A-Za-z]) lookahead keeps filenames like memory.py from
+        # reading as a claim ("added a helper in memory.py" is not a save)
         "claim": re.compile(
-            r"\b(saved|stored|recorded|added|noted)\b[^.]{0,40}\bmemor|"
+            r"\b(saved|stored|recorded|added)\b[^.]{0,40}\bmemor(?:y|ies)\b(?!\.[A-Za-z])|"
             r"\bmemory_add\b|"
             r"zapisa\w*[^.]{0,40}pami|do pami\w+ci",
             re.IGNORECASE),

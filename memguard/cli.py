@@ -16,10 +16,9 @@ from pathlib import Path
 
 import click
 
-from memguard import __version__, db
+from memguard import __version__, db, worklog
 from memguard import memory as mem
 from memguard import rules as rules_mod
-from memguard import worklog
 from memguard.config import load_config, load_dotenv
 from memguard.hooks import EVENTS, handle_hook
 
@@ -123,20 +122,32 @@ def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, 
         on_near=lambda row, score: near.append((row, score)))
     where = "" if scope == "project" else " [user]"
     click.echo(f"saved #{rowid}{where}" + ("" if embedded else " (FTS only)"))
+    scope_flag = " --scope user" if scope == "user" else ""
     for row, score in near:
         click.echo(f"  note: {int(score * 100)}% similar to #{row['id']} "
                    f"([{row['type']}] {' '.join(row['content'].split())[:60]}) - "
-                   f"run `memguard supersede {rowid} {row['id']}` if it replaces it")
+                   f"run `memguard supersede {rowid} {row['id']}{scope_flag}` "
+                   f"if it replaces it")
 
 
 @cli.command()
 @click.argument("new_id", type=int)
 @click.argument("old_id", type=int)
-def supersede(new_id, old_id) -> None:
+@click.option("--scope", type=click.Choice(["project", "user"]), default="project",
+              help="Which store the two ids live in (ids are per-store).")
+def supersede(new_id, old_id, scope) -> None:
     """Record that memory #NEW_ID replaces #OLD_ID (which drops out of recall)."""
-    conn = db.connect()
+    from memguard import scopes  # noqa: PLC0415
+
+    if scope == "user":
+        conn = scopes.user_conn()
+        if conn is None:
+            raise click.ClickException("no user store yet (~/.memguard)")
+    else:
+        conn = db.connect()
     mem.mark_supersedes(conn, new_id, old_id)
-    click.echo(f"#{new_id} now supersedes #{old_id}")
+    click.echo(f"#{new_id} now supersedes #{old_id}"
+               + (" [user]" if scope == "user" else ""))
 
 
 @cli.command()

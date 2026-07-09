@@ -123,6 +123,14 @@ def test_doctor_flags_orphaned_anchor(root, conn):
     assert check.status == doctor.WARN and "#1" in check.detail
 
 
+def test_absolute_anchor_does_not_crash_doctor(tmp_path):
+    """Path.glob rejects absolute patterns; doctor must degrade, not crash."""
+    real = tmp_path / "real.py"
+    real.write_text("x = 1", encoding="utf-8")
+    assert doctor._anchor_orphaned(tmp_path, str(real)) is False
+    assert doctor._anchor_orphaned(tmp_path, str(tmp_path / "missing.py")) is True
+
+
 # --- [[#N]] link expansion ------------------------------------------------- #
 
 def test_context_pulls_linked_neighbour(conn):

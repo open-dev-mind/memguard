@@ -3,8 +3,6 @@ logged by the hooks; the report aggregates them read-only."""
 
 from __future__ import annotations
 
-import json
-
 from click.testing import CliRunner
 
 from memguard import db, report
