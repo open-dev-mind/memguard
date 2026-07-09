@@ -189,6 +189,37 @@ def stats() -> None:
 
 
 @cli.command()
+@click.argument("path", type=click.Path())
+@click.option("--mode", type=click.Choice(["fts", "vector", "hybrid"]), default="hybrid")
+@click.option("--limit", default=5, help="Top-K considered a hit.")
+@click.option("--min-hit-rate", type=float, default=None,
+              help="Exit non-zero if the overall hit-rate is below this (0-1); for CI.")
+@click.option("--scaffold", is_flag=True, help="Write a sample probe file to PATH and exit.")
+def bench(path, mode, limit, min_hit_rate, scaffold) -> None:
+    """Score recall quality on a probe file/folder (seeds a throwaway store)."""
+    from memguard import bench as bench_mod  # noqa: PLC0415
+
+    p = Path(path)
+    if scaffold:
+        if p.exists():
+            raise click.ClickException(f"{p} already exists")
+        p.write_text(bench_mod.SAMPLE_SPEC, encoding="utf-8")
+        click.echo(f"wrote sample probe to {p}")
+        return
+    if not p.exists():
+        raise click.ClickException(f"{p} not found (use --scaffold to create a sample)")
+    try:
+        specs = bench_mod.load_specs(p)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    result = bench_mod.run(specs, mode=mode, limit=limit, cfg=load_config())
+    click.echo(bench_mod.format_report(result, mode=mode, limit=limit))
+    if min_hit_rate is not None and result.hit_rate < min_hit_rate:
+        raise click.ClickException(
+            f"hit-rate {result.hit_rate:.0%} below threshold {min_hit_rate:.0%}")
+
+
+@cli.command()
 def report() -> None:
     """Usage report: what is stored, what gets recalled, which rules fire."""
     from memguard import report as report_mod  # noqa: PLC0415

@@ -191,6 +191,7 @@ memguard search "auth" --scope=project                      # tylko pamięć teg
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
+memguard bench benchmarks/recall.yaml                       # zmierz jakość recallu (hit-rate, MRR)
 memguard gc --older-than=90d                                # podgląd staroci
 memguard gc --older-than=90d --commit                       # …i kasacja
 ```
@@ -204,6 +205,14 @@ projektów) — na osobiste konwencje i preferencje. Odczyt (`search`, `context`
 automatyczny recall, narzędzia MCP) domyślnie łączy oba zakresy i oznacza trafienia
 z pamięci użytkownika etykietą `[user]`; `--scope=project|user` zawęża. Pole
 `MEMGUARD_HOME` nadpisuje lokalizację pamięci użytkownika.
+
+**Pomiar jakości recallu.** `memguard bench <sonda>` seeduje pamięci i odpytuje je
+pytaniami z oczekiwanymi trafieniami, licząc hit-rate i MRR (top-K) — na
+jednorazowej bazie, więc nie rusza pamięci projektu ani użytkownika. Sonda to
+plik YAML (albo folder plików); `memguard bench nowa.yaml --scaffold` tworzy
+szablon, a `--min-hit-rate 0.8` bramkuje wynik w CI. Przykład: `benchmarks/recall.yaml`.
+Bez klucza działa tryb `fts` (leksykalny); z kluczem `--mode hybrid` mierzy
+recall semantyczny.
 
 **Jak pamięć trafia do agenta (i ile kosztuje):**
 

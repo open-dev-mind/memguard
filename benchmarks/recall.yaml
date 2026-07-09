@@ -1,0 +1,30 @@
+# memguard recall probe. Run: `memguard bench benchmarks/recall.yaml`
+# With an embedding key, add `--mode hybrid` for a semantic (not just lexical) score.
+name: memguard-recall
+memories:
+  - id: jwt
+    type: decision
+    content: "Auth uses JWT tokens, not server sessions."
+  - id: store
+    type: architecture
+    content: "Primary datastore is Postgres; Redis is cache only."
+  - id: deploy
+    type: convention
+    content: "Deploy happens through GitHub Actions on tag push."
+  - id: style
+    type: preference
+    content: "Console output stays ASCII-only on Windows to avoid mojibake."
+  - id: gc
+    type: pattern
+    content: "Old, never-recalled memories are pruned with memguard gc."
+probes:
+  - query: "how do we handle auth tokens?"
+    expect: [jwt]
+  - query: "which datastore is primary?"
+    expect: [store]
+  - query: "how does deploy work?"
+    expect: [deploy]
+  - query: "why is console output ASCII?"
+    expect: [style]
+  - query: "how are old memories pruned?"
+    expect: [gc]
