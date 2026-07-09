@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS open_questions (
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     closed_at    TEXT
 );
+
+-- WP5: rule firings, so `memguard report` can show which rules actually earn
+-- their keep. Written only when a rule fires (rare), not on every tool call.
+CREATE TABLE IF NOT EXISTS rule_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id      TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

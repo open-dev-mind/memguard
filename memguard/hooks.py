@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from memguard import db, memory, rules, verify, worklog
+from memguard import db, memory, report, rules, verify, worklog
 from memguard.config import load_config
 from memguard.tokens import count_tokens
 
@@ -33,6 +33,23 @@ def _connect(root: Optional[Path]):
     if root is None:
         raise FileNotFoundError("no .memguard directory")
     return db.connect(root / db.DIR_NAME / db.DB_NAME, create=False)
+
+
+def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> None:
+    """Log each fired rule for `memguard report`; never let it break the hook."""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return
+    try:
+        for reason in reasons:
+            rid = rules.rule_id_of(reason)
+            if rid:
+                report.record_rule_event(conn, rid, kind)
+    except Exception:  # noqa: BLE001 - reporting must not affect enforcement
+        pass
+    finally:
+        conn.close()
 
 
 def session_index(root: Optional[Path], payload: dict) -> str:
@@ -145,13 +162,19 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
         root = _root_for(payload)
         if event == "pre-tool-use":
             reason = rules.check_pre_tool_use(rules.load_rules(root), payload)
-            return (2, "", f"MemGuard blocked this: {reason}") if reason else (0, "", "")
+            if reason:
+                _record_rule_fires(root, [reason], "block")
+                return (2, "", f"MemGuard blocked this: {reason}")
+            return (0, "", "")
         if event == "post-tool-use":
             notes = rules.run_post_tool_use(rules.load_rules(root), payload)
+            if notes:
+                _record_rule_fires(root, notes, "after_edit")
             return (0, "", "\n".join(notes))
         if event == "stop":
             reason = rules.check_stop(rules.load_rules(root), payload)
             if reason:
+                _record_rule_fires(root, [reason], "before_stop")
                 return (2, "", f"MemGuard: {reason}")
             note = verify.verify_claims(payload, load_config(root))
             return (2, "", f"MemGuard: {note}") if note else (0, "", "")

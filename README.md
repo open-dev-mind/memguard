@@ -188,6 +188,7 @@ memguard add --from-file PLAN.md --type=decision            # zrzut planu przed 
 memguard search "auth" --mode=hybrid                        # co pamiętamy o auth?
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
+memguard report                                             # co się zapisuje, co wraca, które reguły biją
 memguard gc --older-than=90d                                # podgląd staroci
 memguard gc --older-than=90d --commit                       # …i kasacja
 ```

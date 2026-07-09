@@ -174,6 +174,18 @@ def stats() -> None:
 
 
 @cli.command()
+def report() -> None:
+    """Usage report: what is stored, what gets recalled, which rules fire."""
+    from memguard import report as report_mod  # noqa: PLC0415
+
+    root = db.find_root()
+    if root is None:
+        raise click.ClickException("no .memguard here (run `memguard init`)")
+    conn = db.connect()
+    click.echo(report_mod.build_report(conn, root))
+
+
+@cli.command()
 @click.option("--all", "do_all", is_flag=True,
               help="Re-embed every memory, not just vectorless ones "
                    "(use after switching embedding models).")

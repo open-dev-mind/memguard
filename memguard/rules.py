@@ -34,6 +34,15 @@ SHELL_TOOLS = {"Bash", "PowerShell"}
 _GIT_COMMIT_RE = re.compile(r"\bgit\b[^|;&]*\b(commit|push)\b")
 _OUTPUT_TAIL = 800
 
+# Every reason/note this module emits names its rule as `rule '<id>'`; this is
+# the shared way to read that id back out (for firing logs / reporting).
+_RULE_ID_RE = re.compile(r"rule '([^']+)'")
+
+
+def rule_id_of(reason: str) -> Optional[str]:
+    m = _RULE_ID_RE.search(reason or "")
+    return m.group(1) if m else None
+
 
 @dataclass
 class Rule:
