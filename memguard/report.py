@@ -31,15 +31,15 @@ def _scalar(conn, sql, params=()):
     return row[0] if row else 0
 
 
-def _memory_section(conn) -> list[str]:
+def _memory_section(conn, label: str = "Memory") -> list[str]:
     total = _scalar(conn, "SELECT COUNT(*) FROM memories")
     if not total:
-        return ["Memory: empty"]
+        return [f"{label}: empty"]
     embedded = _scalar(conn, "SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL")
     superseded = _scalar(conn, f"SELECT COUNT(*) FROM memories WHERE NOT ({_ACTIVE})")
     anchored = _scalar(conn,
                        "SELECT COUNT(*) FROM memories WHERE anchor IS NOT NULL AND anchor != ''")
-    lines = [f"Memory: {total} total  ({embedded} embedded, {superseded} superseded, "
+    lines = [f"{label}: {total} total  ({embedded} embedded, {superseded} superseded, "
              f"{anchored} anchored)"]
     lines.append("  by type: " + ", ".join(
         f"{r['type']}:{r['n']}" for r in conn.execute(
@@ -51,13 +51,13 @@ def _memory_section(conn) -> list[str]:
     return lines
 
 
-def _recall_section(conn) -> list[str]:
+def _recall_section(conn, label: str = "Recall") -> list[str]:
     total = _scalar(conn, "SELECT COUNT(*) FROM memories")
     if not total:
         return []
     recalls = _scalar(conn, "SELECT COALESCE(SUM(access_count), 0) FROM memories")
     never = _scalar(conn, "SELECT COUNT(*) FROM memories WHERE access_count = 0")
-    lines = [f"Recall: {recalls} total recall(s); {never}/{total} never recalled"]
+    lines = [f"{label}: {recalls} total recall(s); {never}/{total} never recalled"]
     top = list(conn.execute(
         "SELECT id, type, content, access_count FROM memories "
         "WHERE access_count > 0 ORDER BY access_count DESC, id LIMIT 5"))
@@ -93,8 +93,14 @@ def _rules_section(conn, root: Optional[Path]) -> list[str]:
     return lines
 
 
-def build_report(conn: sqlite3.Connection, root: Optional[Path]) -> str:
+def build_report(conn: sqlite3.Connection, root: Optional[Path],
+                 user_conn: Optional[sqlite3.Connection] = None) -> str:
+    """Project report; when *user_conn* is given, the ~/.memguard store is
+    summarised too (memory + recall; rules stay project-only)."""
     sections = [_memory_section(conn), _recall_section(conn), _rules_section(conn, root)]
+    if user_conn is not None:
+        sections.append(_memory_section(user_conn, "User memory"))
+        sections.append(_recall_section(user_conn, "User recall"))
     out: list[str] = []
     for sec in sections:
         if sec:

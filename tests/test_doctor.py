@@ -101,6 +101,20 @@ def test_fix_reregisters_project_mcp(root, tmp_path):
 
 # --- CLI surface ----------------------------------------------------------- #
 
+def test_user_store_skip_when_absent(root):
+    assert doctor._check_user_store().status == doctor.SKIP
+
+
+def test_user_store_ok_when_present(root):
+    from memguard import memory as mem
+    from memguard import scopes
+    uc = scopes.write_conn(None, "user")
+    mem.add_memory(uc, "a personal preference", embed=False)
+    uc.close()
+    check = doctor._check_user_store()
+    assert check.status == doctor.OK and "1 memories" in check.detail
+
+
 def test_doctor_cli_exit_code_and_no_probe(root, monkeypatch):
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     # default home == the autouse fake home, so init and doctor agree on it

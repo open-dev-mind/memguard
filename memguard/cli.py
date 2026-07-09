@@ -228,7 +228,8 @@ def report() -> None:
     if root is None:
         raise click.ClickException("no .memguard here (run `memguard init`)")
     conn = db.connect()
-    click.echo(report_mod.build_report(conn, root))
+    user_conn = db.connect(db.user_db_path()) if db.user_db_path().exists() else None
+    click.echo(report_mod.build_report(conn, root, user_conn=user_conn))
 
 
 @cli.command()

@@ -219,6 +219,24 @@ def _check_rules(root: Path) -> Check:
     return Check("rules.yaml", OK, "valid")
 
 
+def _check_user_store() -> Check:
+    """The global ~/.memguard store: integrity + how much it holds."""
+    path = db.user_db_path()
+    if not path.exists():
+        return Check("user store", SKIP, "no ~/.memguard yet (add with --scope user)")
+    try:
+        conn = db.connect(path)
+        row = conn.execute("PRAGMA quick_check").fetchone()
+        st = mem.stats(conn)
+        conn.close()
+    except Exception as exc:  # noqa: BLE001 - report any corruption as a check failure
+        return Check("user store", FAIL, f"cannot open {path}: {exc}")
+    if row and row[0] != "ok":
+        return Check("user store", FAIL, f"integrity: {row[0]}")
+    return Check("user store", OK,
+                 f"{st['total']} memories in ~/.memguard ({st['embedded']} embedded)")
+
+
 def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list[Check]:
     """Every diagnostic in fixed order. Opens (and closes) the DB internally."""
     checks = [_check_config(root), _check_env_key(cfg, probe=probe)]
@@ -238,6 +256,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_global_mcp("antigravity mcp", bootstrap._antigravity_mcp_paths(home)))
     checks.append(_check_hooks(root))
     checks.append(_check_rules(root))
+    checks.append(_check_user_store())
     return checks
 
 

@@ -64,6 +64,22 @@ def test_removed_rule_firings_marked_gone(conn, root):
     assert "[gone]" in rep and "retired-rule" in rep and "2 firing(s)" in rep
 
 
+def test_report_includes_user_section(conn, root):
+    from memguard import scopes
+    mem.add_memory(conn, "project fact", embed=False)
+    uc = scopes.write_conn(None, "user")
+    mem.add_memory(uc, "user fact", embed=False)
+    rep = report.build_report(conn, root, user_conn=uc)
+    uc.close()
+    assert "User memory:" in rep and "User recall:" in rep
+    assert rep.index("Memory:") < rep.index("User memory:")  # project first
+
+
+def test_report_no_user_section_without_store(conn, root):
+    mem.add_memory(conn, "project only", embed=False)
+    assert "User memory" not in report.build_report(conn, root)
+
+
 def test_cli_report_runs(root):
     _invoke(["init", str(root)])
     _invoke(["add", "a stored decision", "--no-embed"])
