@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from memguard import __version__, db, memory
+from memguard import __version__, db, memory, worklog
 from memguard.config import load_config, load_dotenv
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -82,6 +82,76 @@ TOOLS = [
                 "budget": {"type": "integer", "default": 1500, "minimum": 100},
                 "project_dir": _PROJECT_DIR_PROP,
             },
+        },
+    },
+    {
+        "name": "handoff_get",
+        "description": (
+            "Read this project's work handoff (goal / progress / next step) left by the "
+            "previous session. Check it at the start of a task to continue instead of restarting."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_dir": _PROJECT_DIR_PROP},
+        },
+    },
+    {
+        "name": "handoff_set",
+        "description": (
+            "Update the work handoff so the next session (or another AI tool) picks up where "
+            "you left off. Call it before finishing a task or before context runs out. Any "
+            "omitted field keeps its previous value — set just `next_step` for a quick update."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "What we are trying to achieve."},
+                "progress": {"type": "string", "description": "Where things stand now."},
+                "next_step": {"type": "string", "description": "The next concrete step."},
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+        },
+    },
+    {
+        "name": "questions_list",
+        "description": (
+            "List this project's OPEN questions — conflicts or concerns raised earlier that "
+            "are not yet decided. Review them in every status report; they do not disappear "
+            "on their own."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_dir": _PROJECT_DIR_PROP},
+        },
+    },
+    {
+        "name": "question_add",
+        "description": (
+            "Record an open question — an unresolved decision, a concern, a conflict between "
+            "instructions and reality. It stays surfaced every session until closed explicitly, "
+            "so it cannot be silently dropped."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "The unresolved question."},
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "question_close",
+        "description": (
+            "Close an open question by its id once it has been decided or resolved."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "The question id from questions_list."},
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+            "required": ["id"],
         },
     },
 ]
@@ -157,6 +227,35 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
         block = memory.build_context(conn, budget=int(args.get("budget", 1500)),
                                      query=args.get("query"), cfg=cfg)
         return _text_result(block or "Memory is empty.")
+    if name == "handoff_get":
+        row = worklog.get_handoff(conn)
+        if row is None:
+            return _text_result("No handoff set.")
+        parts = [f"Handoff (updated {row['updated_at']}):"]
+        for label, key in (("Goal", "goal"), ("Progress", "progress"), ("Next", "next_step")):
+            if row[key]:
+                parts.append(f"  {label}: {' '.join(row[key].split())}")
+        return _text_result("\n".join(parts))
+    if name == "handoff_set":
+        if not any(args.get(k) for k in ("goal", "progress", "next_step")):
+            return _text_result("Provide at least one of goal / progress / next_step.",
+                                is_error=True)
+        worklog.set_handoff(conn, goal=args.get("goal"), progress=args.get("progress"),
+                            next_step=args.get("next_step"))
+        return _text_result("Handoff updated.")
+    if name == "questions_list":
+        rows = worklog.list_questions(conn)
+        if not rows:
+            return _text_result("No open questions.")
+        return _text_result("\n".join(
+            f"- #{r['id']} " + " ".join(r["question"].split()) for r in rows))
+    if name == "question_add":
+        qid = worklog.add_question(conn, args["question"])
+        return _text_result(f"Opened question #{qid}.")
+    if name == "question_close":
+        ok = worklog.close_question(conn, int(args["id"]))
+        return _text_result(f"Closed question #{args['id']}." if ok
+                            else f"No open question #{args['id']}.", is_error=not ok)
     return _text_result(f"Unknown tool '{name}'.", is_error=True)
 
 

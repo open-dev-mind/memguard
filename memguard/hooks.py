@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from memguard import db, memory, rules
+from memguard import db, memory, rules, worklog
 from memguard.config import load_config
 from memguard.tokens import count_tokens
 
@@ -80,6 +80,23 @@ def session_index(root: Optional[Path], payload: dict) -> str:
         conn.close()
 
 
+def worklog_index(root: Optional[Path], payload: dict) -> str:
+    """Handoff + open questions injected at session start (before the memory
+    micro-index): the actionable work state the last session left behind."""
+    cfg = load_config(root)
+    if not cfg["session_start"].get("enabled", True):
+        return ""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return ""
+    try:
+        return worklog.render_block(
+            conn, budget=int(cfg["session_start"].get("budget_tokens", 250)))
+    finally:
+        conn.close()
+
+
 def recall_block(root: Optional[Path], payload: dict) -> str:
     """Automatic per-prompt recall: the user's prompt is the search query.
 
@@ -136,7 +153,8 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
             reason = rules.check_stop(rules.load_rules(root), payload)
             return (2, "", f"MemGuard: {reason}") if reason else (0, "", "")
         if event == "session-start":
-            return (0, session_index(root, payload), "")
+            parts = [worklog_index(root, payload), session_index(root, payload)]
+            return (0, "\n".join(p for p in parts if p), "")
         if event == "user-prompt-submit":
             return (0, recall_block(root, payload), "")
         return (0, "", f"[memguard] unknown hook event '{event}'")

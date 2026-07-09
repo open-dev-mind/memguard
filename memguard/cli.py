@@ -19,6 +19,7 @@ import click
 from memguard import __version__, db
 from memguard import memory as mem
 from memguard import rules as rules_mod
+from memguard import worklog
 from memguard.config import load_config, load_dotenv
 from memguard.hooks import EVENTS, handle_hook
 
@@ -195,6 +196,76 @@ def gc(older, do_delete) -> None:
         click.echo(f"deleted {n}")
     else:
         click.echo(f"{len(rows)} candidate(s) — add --commit to delete")
+
+
+# --------------------------------------------------------------------------- #
+# work state (handoff + open questions)
+# --------------------------------------------------------------------------- #
+
+@cli.command()
+@click.option("--goal", default=None, help="What we are trying to achieve.")
+@click.option("--progress", default=None, help="Where things stand right now.")
+@click.option("--next", "next_step", default=None, help="The next concrete step.")
+@click.option("--clear", "do_clear", is_flag=True, help="Delete the handoff.")
+@click.option("--project", default=None)
+def handoff(goal, progress, next_step, do_clear, project) -> None:
+    """Show or update the single work-handoff (survives /clear, seen next session)."""
+    conn = db.connect()
+    if do_clear:
+        click.echo("handoff cleared" if worklog.clear_handoff(conn, project=project)
+                   else "(no handoff to clear)")
+        return
+    if goal is None and progress is None and next_step is None:
+        row = worklog.get_handoff(conn, project=project)
+        if row is None:
+            click.echo("(no handoff set)")
+            return
+        click.echo(f"handoff (updated {row['updated_at']}):")
+        for label, key in (("goal", "goal"), ("progress", "progress"), ("next", "next_step")):
+            if row[key]:
+                click.echo(f"  {label:<9} {' '.join(row[key].split())}")
+        return
+    worklog.set_handoff(conn, goal=goal, progress=progress, next_step=next_step,
+                        project=project)
+    click.echo("handoff saved")
+
+
+@cli.group(invoke_without_command=True)
+@click.option("--all", "show_all", is_flag=True, help="Include closed questions.")
+@click.option("--project", default=None)
+@click.pass_context
+def questions(ctx, show_all, project) -> None:
+    """Open questions that must be resolved, not silently dropped."""
+    if ctx.invoked_subcommand is not None:
+        return
+    conn = db.connect()
+    rows = worklog.list_questions(conn, project=project,
+                                  status=None if show_all else "open")
+    if not rows:
+        click.echo("(no open questions)")
+        return
+    for r in rows:
+        tag = "" if r["status"] == "open" else " (closed)"
+        click.echo(f"#{r['id']:<4} {' '.join(r['question'].split())}{tag}")
+
+
+@questions.command("add")
+@click.argument("text")
+@click.option("--project", default=None)
+def questions_add(text, project) -> None:
+    """Open a new question."""
+    conn = db.connect()
+    qid = worklog.add_question(conn, text, project=project)
+    click.echo(f"opened question #{qid}")
+
+
+@questions.command("close")
+@click.argument("qid", type=int)
+def questions_close(qid) -> None:
+    """Close question #QID once it is resolved."""
+    conn = db.connect()
+    click.echo(f"closed #{qid}" if worklog.close_question(conn, qid)
+               else f"no open question #{qid}")
 
 
 # --------------------------------------------------------------------------- #

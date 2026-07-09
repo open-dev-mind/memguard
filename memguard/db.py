@@ -49,6 +49,25 @@ CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF content ON memories BEG
     VALUES ('delete', old.id, old.content);
     INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
 END;
+
+-- WP2: work state that must survive /clear and cross tools. Handoff is a single
+-- overwritable object per project; open_questions persist until closed by hand.
+CREATE TABLE IF NOT EXISTS handoff (
+    project      TEXT PRIMARY KEY,
+    goal         TEXT,
+    progress     TEXT,
+    next_step    TEXT,
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS open_questions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    project      TEXT NOT NULL DEFAULT '',
+    question     TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'open',
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    closed_at    TEXT
+);
 """
 
 
