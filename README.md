@@ -11,6 +11,9 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
    Reguły w `CLAUDE.md` są przestrzegane w ~70–90% i rozmywają się przy kompakcji
    kontekstu; hooki działają deterministycznie w 100% przypadków, zawsze.
 
+> Szukasz szerszego wprowadzenia (jak to działa pod spodem, przykłady zastosowania,
+> playbook „jak w pełni wykorzystać")? Zobacz [docs/OVERVIEW.md](docs/OVERVIEW.md).
+
 ```
 ┌────────────────────────── projekt ──────────────────────────┐
 │  .memguard/                                                  │
