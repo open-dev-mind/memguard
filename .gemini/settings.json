@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "memguard": {
+      "command": "python",
+      "args": [
+        "-m",
+        "memguard",
+        "serve"
+      ]
+    }
+  }
+}

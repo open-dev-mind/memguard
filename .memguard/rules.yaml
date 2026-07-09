@@ -1,0 +1,30 @@
+# MemGuard rules — enforced by hooks, OUTSIDE the model. The agent cannot skip
+# these, and they survive context compaction. Edit freely; changes apply on the
+# next tool call (no re-init needed).
+version: 1
+rules:
+  - id: protect-secrets
+    type: block_paths
+    paths: [".env", "**/*.pem", "**/id_rsa*"]
+
+  - id: no-dangerous-commands
+    type: block_commands
+    patterns:
+      - "git push[^|;&]*--force(?!-with-lease)"
+      - "rm\\s+-rf\\s+[/~]"
+
+  - id: no-commits-on-main       # enable in repos with a PR flow
+    type: protect_branch
+    enabled: false
+    branches: [main, master]
+
+  - id: format-after-edit        # example formatter; enable + adjust per stack
+    type: run_after_edit
+    enabled: false
+    glob: "*.py"
+    command: "ruff format {file}"
+
+  - id: tests-before-stop        # agent may not finish while tests fail
+    type: require_before_stop
+    enabled: false
+    command: "python -m pytest -q"

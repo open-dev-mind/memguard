@@ -1,0 +1,15 @@
+# MemGuard config — safe defaults; every key is optional.
+embedding:
+  provider: auto        # auto | nvidia | local | none  (auto = nvidia if key set)
+  model: nvidia/nv-embedqa-e5-v5
+  dim: 1024
+recall:                 # automatic per-prompt memory injection (local, $0)
+  enabled: true
+  budget_tokens: 500
+  limit: 3
+session_start:          # micro-index at session start (instead of a context dump)
+  enabled: true
+  budget_tokens: 250
+  top: 5
+context:
+  default_budget: 1500
