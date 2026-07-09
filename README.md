@@ -39,6 +39,7 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
 - [Praca zespołowa](#praca-zespołowa)
 - [FAQ i rozwiązywanie problemów](#faq-i-rozwiązywanie-problemów)
 - [Rozwój](#rozwój)
+- [Historia wersji](#historia-wersji)
 
 ---
 
@@ -382,11 +383,49 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 91 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 194 testy, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
 Konwencje: linia ≤100 znaków, type hints, hooki zawsze fail-open, sieć wyłącznie przez
 seam `_http_post_json` (testy podmieniają — zero sieci w testach).
+
+---
+
+## Historia wersji
+
+### 0.2.0 — 2026-07-09
+Warstwa pamięci zyskuje pełny cykl życia, dochodzi diagnostyka i benchmark, plus
+dwa nowe typy reguł. **Wszystkie zmiany schematu są addytywne i migrują istniejące
+bazy przy najbliższym `connect`** — aktualizacja jest bezobsługowa.
+
+- **`memguard doctor`** — jedna komenda diagnozuje config, klucz API (z realnym
+  próbnym embeddingiem), rejestracje MCP (Claude / Gemini / Cline / wszystkie
+  warianty Antigravity), hooki, integralność bazy, `rules.yaml` i pamięć
+  użytkownika; `--fix` naprawia rejestracje scalane przez `init`.
+- **Handoff + otwarte pytania** — stan pracy (cel / postęp / następny krok) i
+  nierozstrzygnięte kwestie, które przeżywają `/clear` i są wstrzykiwane na starcie
+  sesji. CLI (`memguard handoff`, `memguard questions`), narzędzia MCP, hook.
+- **Cykl życia pamięci** — proweniencja (które narzędzie/sesja zapisała fakt),
+  wypieranie (nieaktualny wpis znika z recallu, zostaje w historii), kotwice do
+  kodu z wykrywaniem osieroconych, linki `[[#N]]` dociągane jako sąsiad 1-hop.
+- **Pamięć użytkownika** — drugi store w `~/.memguard`, wspólny dla wszystkich
+  projektów, łączony w search / context / automatycznym recallu (`--scope`).
+- **`memguard report`** — co się zapisuje, co realnie wraca, które reguły biją.
+- **`memguard bench`** — pomiar jakości recallu (hit-rate, MRR) na folderze-sondzie;
+  `--min-hit-rate` bramkuje CI.
+- **Weryfikacja deklaracji** (eksperyment, opt-in) — Stop-hook flaguje odpowiedź,
+  która twierdzi, że coś zapisała, choć w tej turze nie padło żadne narzędzie.
+- **Nowe typy reguł** — `protect_tests` (nie przepisuj istniejących testów) i
+  `confine_to_project` (żadnych edycji poza katalogiem projektu).
+
+### 0.1.0
+Pierwsze wydanie: pamięć projektu (SQLite + FTS5 + opcjonalne embeddingi NVIDIA),
+serwer MCP (`memory_search`/`memory_add`/`memory_context`), automatyczny recall i
+mikro-indeks przez hooki, deklaratywne reguły (`block_paths`, `block_commands`,
+`protect_branch`, `run_after_edit`, `require_before_stop`), `memguard init` dla
+Claude Code / Gemini / Antigravity / Cline.
+
+---
 
 *MemGuard — pamięta za Ciebie, pilnuje za model.*
