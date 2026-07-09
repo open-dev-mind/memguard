@@ -1,0 +1,197 @@
+"""`memguard doctor` - one command that surfaces the silent failures.
+
+Every integration point MemGuard has (config, .env/API key, embedding coverage,
+MCP registrations across four tools, Claude hooks, the DB, rules.yaml) can be
+misconfigured in a way that *looks* fine: the agent just quietly runs without
+memory, or embeds against a dead model, or a CLI confabulates having memory it
+never registered. `doctor` probes each one and prints OK/WARN/FAIL so the
+failure is loud instead of silent.
+
+The checks reuse `bootstrap`'s path detection and `rules`/`config` validation
+on purpose — doctor and `init` must agree on where every config file lives, or
+doctor would green-light a registration `init` never actually writes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+import yaml
+
+from memguard import bootstrap, db
+from memguard import memory as mem
+from memguard import rules as rules_mod
+from memguard.config import CONFIG_NAME
+from memguard.embed import EmbedError, embed_texts, resolve_provider
+
+OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
+
+
+@dataclass
+class Check:
+    name: str
+    status: str          # OK | WARN | FAIL | SKIP
+    detail: str
+    fixable: bool = False  # can `doctor --fix` (re-running init merges) repair it
+
+
+def _server_registered(path: Path) -> bool:
+    data = bootstrap._load_json(path)
+    return "memguard" in (data.get("mcpServers") or {})
+
+
+def _check_config(root: Path) -> Check:
+    """Detect the *silent* fallback to defaults: an unparseable or non-mapping
+    config.yaml still 'works', just with the wrong model/dim behind your back."""
+    path = root / db.DIR_NAME / CONFIG_NAME
+    if not path.exists():
+        return Check("config.yaml", WARN, "missing - using built-in defaults")
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        return Check("config.yaml", FAIL,
+                     f"unparseable, silently ignored ({' '.join(str(exc).split())[:80]})")
+    if not isinstance(loaded, dict):
+        return Check("config.yaml", FAIL, "top level is not a mapping - silently ignored")
+    emb = loaded.get("embedding")
+    if emb is not None and not isinstance(emb, dict):
+        return Check("config.yaml", FAIL, "'embedding' is not a mapping - silently ignored")
+    dim = (emb or {}).get("dim")
+    if dim is not None and not isinstance(dim, int):
+        return Check("config.yaml", WARN, f"embedding.dim is not an integer ({dim!r})")
+    return Check("config.yaml", OK, "parses cleanly")
+
+
+def _check_env_key(cfg: dict, *, probe: bool) -> Check:
+    """Resolve the provider and, for NVIDIA, make one real embedding call so a
+    dead key/model (401 / 410 EOL) fails here instead of silently degrading."""
+    provider = resolve_provider(cfg)
+    if provider == "none":
+        return Check("embedding key", WARN,
+                     "no provider - embeddings disabled, memory is FTS-only "
+                     "(set NVIDIA_API_KEY in .env to enable vectors)")
+    if provider == "local":
+        return Check("embedding key", OK, "provider=local (sentence-transformers)")
+    if not probe:
+        return Check("embedding key", OK, f"provider={provider} (probe skipped)")
+    model = cfg["embedding"].get("model", "?")
+    try:
+        embed_texts(["memguard doctor probe"], cfg=cfg)
+    except EmbedError as exc:
+        return Check("embedding key", FAIL,
+                     f"provider={provider} model={model}: {' '.join(str(exc).split())[:120]}")
+    return Check("embedding key", OK, f"provider={provider} model={model} - live call OK")
+
+
+def _check_coverage(conn, cfg: dict) -> Check:
+    st = mem.stats(conn)
+    total, embedded = st["total"], st["embedded"]
+    if total == 0:
+        return Check("embedding coverage", OK, "no memories yet")
+    if resolve_provider(cfg) == "none":
+        return Check("embedding coverage", SKIP,
+                     f"{total} memories, FTS-only (no provider)")
+    if embedded < total:
+        return Check("embedding coverage", WARN,
+                     f"{embedded}/{total} embedded - run `memguard reembed` for the rest",
+                     fixable=False)
+    return Check("embedding coverage", OK, f"{embedded}/{total} embedded")
+
+
+def _check_project_mcp(root: Path, name: str, rel: str) -> Check:
+    path = root / rel
+    if _server_registered(path):
+        return Check(name, OK, f"{rel} registers memguard")
+    if path.exists():
+        return Check(name, FAIL, f"{rel} exists but memguard is not registered",
+                     fixable=True)
+    return Check(name, FAIL, f"{rel} missing - MCP server not registered", fixable=True)
+
+
+def _check_global_mcp(name: str, paths: list[Path]) -> Check:
+    """Cline/Antigravity: only meaningful when the tool is installed. A detected
+    install with no registration is exactly the 'CLI confabulates memory' bug."""
+    if not paths:
+        return Check(name, SKIP, "not detected on this machine")
+    missing = [p for p in paths if not _server_registered(p)]
+    if missing:
+        return Check(name, FAIL,
+                     f"{len(missing)}/{len(paths)} config(s) missing memguard "
+                     f"(e.g. {missing[0]})", fixable=True)
+    return Check(name, OK, f"registered in {len(paths)} config(s)")
+
+
+def _check_hooks(root: Path) -> Check:
+    path = root / ".claude" / "settings.json"
+    data = bootstrap._load_json(path)
+    hooks = data.get("hooks") or {}
+    present = {
+        event for event, entries in hooks.items()
+        if any(bootstrap._HOOK_CMD in (h.get("command") or "")
+               for entry in entries for h in (entry.get("hooks") or []))
+    }
+    missing = [e for e in bootstrap.HOOK_DEFS if e not in present]
+    if not path.exists():
+        return Check("claude hooks", FAIL,
+                     ".claude/settings.json missing - no rule enforcement / recall",
+                     fixable=True)
+    if missing:
+        return Check("claude hooks", FAIL,
+                     f"{len(missing)} hook event(s) not registered: {', '.join(missing)}",
+                     fixable=True)
+    return Check("claude hooks", OK, f"all {len(bootstrap.HOOK_DEFS)} events registered")
+
+
+def _check_db(root: Path) -> tuple[Check, Optional[object]]:
+    path = root / db.DIR_NAME / db.DB_NAME
+    if not path.exists():
+        return Check("database", FAIL, "memory.db missing - run `memguard init`"), None
+    try:
+        conn = db.connect(path)
+        row = conn.execute("PRAGMA quick_check").fetchone()
+    except Exception as exc:  # noqa: BLE001 - report any corruption as a check failure
+        return Check("database", FAIL, f"cannot open/verify: {exc}"), None
+    result = row[0] if row else "?"
+    if result != "ok":
+        conn.close()
+        return Check("database", FAIL, f"integrity check: {result}"), None
+    return Check("database", OK, "quick_check ok"), conn
+
+
+def _check_rules(root: Path) -> Check:
+    problems = rules_mod.validate_rules(root)
+    if problems:
+        return Check("rules.yaml", FAIL, "; ".join(problems)[:160])
+    return Check("rules.yaml", OK, "valid")
+
+
+def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list[Check]:
+    """Every diagnostic in fixed order. Opens (and closes) the DB internally."""
+    checks = [_check_config(root), _check_env_key(cfg, probe=probe)]
+
+    db_check, conn = _check_db(root)
+    checks.append(db_check)
+    if conn is not None:
+        try:
+            checks.append(_check_coverage(conn, cfg))
+        finally:
+            conn.close()
+
+    checks.append(_check_project_mcp(root, "claude mcp", ".mcp.json"))
+    checks.append(_check_project_mcp(root, "gemini mcp", ".gemini/settings.json"))
+    checks.append(_check_global_mcp("cline mcp", bootstrap._cline_settings_paths(home)))
+    checks.append(_check_global_mcp("antigravity mcp", bootstrap._antigravity_mcp_paths(home)))
+    checks.append(_check_hooks(root))
+    checks.append(_check_rules(root))
+    return checks
+
+
+def apply_fixes(root: Path, home: Path, echo: Callable[[str], None]) -> None:
+    """Re-run init's idempotent merges - repairs every `fixable` registration/hook."""
+    bootstrap._merge_mcp_json(root, echo)
+    bootstrap._merge_claude_settings(root, echo)
+    bootstrap._merge_gemini_settings(root, echo)
+    bootstrap._merge_cline_settings(home, echo)
+    bootstrap._merge_antigravity_settings(home, echo)

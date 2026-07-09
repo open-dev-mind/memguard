@@ -46,6 +46,44 @@ def init(target: str, style: str | None) -> None:
     init_project(Path(target), click.echo, style=style)
 
 
+_STATUS_TAG = {"ok": "[ OK ]", "warn": "[WARN]", "fail": "[FAIL]", "skip": "[skip]"}
+
+
+@cli.command()
+@click.option("--fix", "do_fix", is_flag=True,
+              help="Re-run init's idempotent merges to repair MCP/hook registrations.")
+@click.option("--no-probe", is_flag=True,
+              help="Skip the live embedding call (offline / no key spend).")
+def doctor(do_fix: bool, no_probe: bool) -> None:
+    """Diagnose this project's MemGuard wiring (config, keys, MCP, hooks, DB)."""
+    from memguard import doctor as doc  # noqa: PLC0415
+
+    root = db.find_root()
+    if root is None:
+        raise click.ClickException("no .memguard here (run `memguard init`)")
+    home = Path.home()
+
+    if do_fix:
+        doc.apply_fixes(root, home, click.echo)
+        click.echo("")
+
+    cfg = load_config()
+    checks = doc.run_checks(root, home, cfg, probe=not no_probe)
+    width = max(len(c.name) for c in checks)
+    for c in checks:
+        click.echo(f"{_STATUS_TAG[c.status]} {c.name.ljust(width)}  {c.detail}")
+
+    fails = [c for c in checks if c.status == "fail"]
+    warns = [c for c in checks if c.status == "warn"]
+    click.echo("")
+    click.echo(f"{len(fails)} fail, {len(warns)} warn, "
+               f"{sum(c.status == 'ok' for c in checks)} ok")
+    if fails and not do_fix and any(c.fixable for c in fails):
+        click.echo("Some failures are auto-fixable: rerun `memguard doctor --fix`.")
+    if fails:
+        raise SystemExit(1)
+
+
 # --------------------------------------------------------------------------- #
 # memory
 # --------------------------------------------------------------------------- #

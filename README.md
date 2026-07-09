@@ -295,6 +295,16 @@ Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[l
 
 ## FAQ i rozwiązywanie problemów
 
+**Zacznij od `memguard doctor`.** Jedna komenda diagnostyczna sprawdza wszystkie
+ciche punkty awarii naraz — parsowalność `config.yaml`, ważność klucza (robi
+jedno realne wywołanie embeddingu, więc łapie martwy klucz i model po EOL:
+HTTP 401/410), pokrycie embeddingów, rejestrację serwera MCP w `.mcp.json`,
+`.gemini/settings.json`, globalnym Cline i wszystkich wariantach Antigravity,
+hooki w `.claude/settings.json`, integralność bazy (`PRAGMA quick_check`) i
+walidację `rules.yaml`. Wynik to tabela OK/WARN/FAIL + kod wyjścia (1 przy FAIL).
+`memguard doctor --fix` naprawia rejestracje MCP/hooków (te scalane przez
+`init`); `--no-probe` pomija wywołanie sieciowe.
+
 **Agent nie widzi narzędzi `memory_*`.**
 Zrestartuj sesję CLI w folderze projektu (MCP ładuje się na starcie). W Claude Code
 sprawdź `/mcp` — serwer `memguard` ma być na liście. Upewnij się, że `python -m memguard --version`
