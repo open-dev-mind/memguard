@@ -13,6 +13,12 @@ Persistent project memory via MCP tools (`memory_search`, `memory_add`,
 - BEFORE reporting a task finished: if you made any decision along the way,
   confirm it is saved (memory_add) — an unsaved decision is lost for the
   next session and for every other tool.
+- Work state lives in the handoff + open-questions tools, injected at every
+  session start: read them first (`handoff_get`, `questions_list`).
+- Before finishing a task or running low on context, call `handoff_set`
+  (goal / progress / next step) so the next session continues, not restarts.
+- Raise any unresolved concern or conflict with `question_add`; it stays
+  surfaced until you `question_close` it. Do not silently drop open questions.
 - Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
   is blocked, adjust the approach instead of retrying the same call.
 <!-- MEMGUARD:END -->

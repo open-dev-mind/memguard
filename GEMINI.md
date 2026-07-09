@@ -13,6 +13,12 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 - BEFORE reporting a task finished: if you made any decision along the way,
   confirm it is saved (memory_add) — an unsaved decision is lost for the
   next session and for every other tool.
+- Work state lives in the handoff + open-questions tools, injected at every
+  session start: read them first (`handoff_get`, `questions_list`).
+- Before finishing a task or running low on context, call `handoff_set`
+  (goal / progress / next step) so the next session continues, not restarts.
+- Raise any unresolved concern or conflict with `question_add`; it stays
+  surfaced until you `question_close` it. Do not silently drop open questions.
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
   hard constraint. There are no enforcement hooks in this CLI — YOU are the
   enforcement.
