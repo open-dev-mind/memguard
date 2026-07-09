@@ -394,6 +394,15 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 ## Historia wersji
 
+### 0.2.1 — 2026-07-09
+Poprawki z audytu 0.2.0 (bez zmian API ani schematu):
+- `doctor` nie wywala się już na wpisie z **absolutną** kotwicą (`Path.glob`
+  odrzucał wzorce non-relative) — degraduje przez `glob.glob`.
+- `memguard supersede` dostał `--scope`, a podpowiedź po `add --scope user`
+  wskazuje właściwy store (wcześniej mogła wyprzeć nie ten wpis).
+- Weryfikacja deklaracji nie bierze już wzmianki o pliku `memory.py` za
+  deklarację zapisu do pamięci.
+
 ### 0.2.0 — 2026-07-09
 Warstwa pamięci zyskuje pełny cykl życia, dochodzi diagnostyka i benchmark, plus
 dwa nowe typy reguł. **Wszystkie zmiany schematu są addytywne i migrują istniejące
