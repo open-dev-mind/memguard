@@ -1,0 +1,144 @@
+"""Claim verification (WP4, experimental, Claude-only).
+
+Agents confabulate: they end a turn saying "I saved that to memory" or "handoff
+updated" without ever calling the tool. A markdown rule can't catch that — but a
+Stop hook can. It reads the current turn from the transcript, and if the final
+message *claims* an action whose tool never ran this turn, it blocks once with a
+warning so the agent either does it or corrects the message.
+
+Deliberately conservative and opt-in (`verify.enabled`, default off): a false
+positive costs the user an extra turn, so claims are matched only in clear past
+tense, and the check fires at most once (guarded by stop_hook_active).
+
+Only Claude Code has Stop hooks, so this runs there only — but it validates the
+approach against the confabulations first seen from other CLIs.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Optional
+
+# One category per (claim in prose) -> (tool that would make it true). A claim
+# with no matching tool call this turn is a mismatch.
+_CATEGORIES = {
+    "a memory": {
+        "claim": re.compile(
+            r"\b(saved|stored|recorded|added|noted)\b[^.]{0,40}\bmemor|"
+            r"\bmemory_add\b|"
+            r"zapisa\w*[^.]{0,40}pami|do pami\w+ci",
+            re.IGNORECASE),
+        "tool_suffix": "memory_add",
+        "bash": re.compile(r"memguard\s+add\b"),
+    },
+    "the handoff": {
+        "claim": re.compile(
+            r"\b(updated|set|saved|wrote)\b[^.]{0,25}\bhandoff\b|"
+            r"\bhandoff\b[^.]{0,25}\b(updated|saved|set)\b|"
+            r"\bhandoff_set\b|zaktualizowa\w*[^.]{0,20}handoff",
+            re.IGNORECASE),
+        "tool_suffix": "handoff_set",
+        "bash": re.compile(r"memguard\s+handoff\b"),
+    },
+    "an open question": {
+        "claim": re.compile(
+            r"\b(opened|added|logged|recorded)\b[^.]{0,30}\bquestion|"
+            r"\bquestion_add\b|otwar\w*[^.]{0,20}pytani",
+            re.IGNORECASE),
+        "tool_suffix": "question_add",
+        "bash": re.compile(r"memguard\s+questions\s+add\b"),
+    },
+}
+
+
+def _is_user_prompt(entry: dict) -> bool:
+    """A real user turn, not a tool_result carried on a user-role message."""
+    if entry.get("type") != "user":
+        return False
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return True
+    if isinstance(content, list):
+        return not any(isinstance(b, dict) and b.get("type") == "tool_result"
+                       for b in content)
+    return False
+
+
+def _last_turn(transcript_path: str) -> Optional[tuple[str, list[dict]]]:
+    """(assistant text, tool_use blocks) since the last user prompt, or None."""
+    path = Path(transcript_path)
+    if not path.exists():
+        return None
+    entries: list[dict] = []
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entries.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    start = 0
+    for i, e in enumerate(entries):
+        if _is_user_prompt(e):
+            start = i + 1
+    text_parts: list[str] = []
+    tools: list[dict] = []
+    for e in entries[start:]:
+        msg = e.get("message") or {}
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                text_parts.append(block.get("text") or "")
+            elif block.get("type") == "tool_use":
+                tools.append(block)
+    return "\n".join(text_parts), tools
+
+
+def _tool_ran(tools: list[dict], suffix: str, bash_rx: re.Pattern) -> bool:
+    for t in tools:
+        name = t.get("name") or ""
+        if name.endswith(suffix):
+            return True
+        if name == "Bash" and bash_rx.search(str((t.get("input") or {}).get("command", ""))):
+            return True
+    return False
+
+
+def verify_claims(payload: dict, cfg: dict) -> Optional[str]:
+    """Warning text when the final message claims an action the turn never took."""
+    if not (cfg.get("verify") or {}).get("enabled", False):
+        return None
+    if payload.get("stop_hook_active"):
+        return None  # we already nudged once this turn — never loop
+    transcript = payload.get("transcript_path")
+    if not transcript:
+        return None
+    try:
+        turn = _last_turn(transcript)
+    except OSError:
+        return None
+    if turn is None:
+        return None
+    text, tools = turn
+    if not text.strip():
+        return None
+    missing = [
+        name for name, spec in _CATEGORIES.items()
+        if spec["claim"].search(text)
+        and not _tool_ran(tools, spec["tool_suffix"], spec["bash"])
+    ]
+    if not missing:
+        return None
+    claims = ", ".join(missing)
+    return (f"your reply says you updated {claims}, but no matching tool call "
+            f"ran this turn. Either make the call now (memory_add / handoff_set / "
+            f"question_add) or correct the reply so it does not claim it.")

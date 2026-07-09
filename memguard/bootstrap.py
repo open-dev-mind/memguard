@@ -41,6 +41,8 @@ session_start:          # micro-index at session start (instead of a context dum
   top: 5
 context:
   default_budget: 1500
+verify:                 # experimental (Claude only): flag claims not backed by a tool call
+  enabled: false
 """
 
 DEFAULT_RULES_YAML = """\

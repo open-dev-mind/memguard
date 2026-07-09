@@ -40,6 +40,11 @@ DEFAULTS: dict[str, Any] = {
         "top": 5,
     },
     "context": {"default_budget": 1500},
+    "verify": {
+        # Experimental Stop-hook (Claude only): warn when a reply claims a
+        # memory/handoff/question action whose tool never ran this turn.
+        "enabled": False,
+    },
 }
 
 

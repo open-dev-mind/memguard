@@ -324,6 +324,14 @@ albo zaczyna się od `/`. Sprawdź ręcznie: `memguard search "twoje słowa" --m
 Brak `NVIDIA_API_KEY` — wspomnienie zapisane bez wektora, wyszukiwanie pełnotekstowe
 działa normalnie. Dodaj klucz do `.env`, by włączyć semantykę.
 
+**Model twierdzi, że coś zapisał, a nie zapisał (konfabulacja).**
+Eksperymentalny Stop-hook (tylko Claude Code) potrafi to wyłapać: włącz
+`verify: {enabled: true}` w `.memguard/config.yaml`. Gdy ostatnia wiadomość
+deklaruje zapis do pamięci / aktualizację handoffu / dopisanie pytania, a w tej
+turze nie padło odpowiednie narzędzie (`memory_add`/`handoff_set`/`question_add`
+lub `memguard add/handoff/questions add`), hook raz blokuje zakończenie tury z
+ostrzeżeniem. Domyślnie wyłączone — fałszywy alarm kosztuje jedną turę.
+
 **Reguła blokuje coś, czego potrzebuję.**
 Edytuj `.memguard/rules.yaml` (ustaw `enabled: false` albo zawęź wzorzec) — działa od
 następnego wywołania. To jest świadomie plik pod kontrolą człowieka, nie agenta:

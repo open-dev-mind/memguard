@@ -1,0 +1,117 @@
+"""WP4: Stop-hook claim verification. Feeds synthetic transcripts (the Claude
+Code JSONL shape) through verify_claims and the hook dispatcher."""
+
+from __future__ import annotations
+
+import json
+
+from memguard import verify
+from memguard.hooks import handle_hook
+
+_ON = {"verify": {"enabled": True}}
+_OFF = {"verify": {"enabled": False}}
+
+
+def _user(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def _assistant(text, *tool_names):
+    content = [{"type": "text", "text": text}]
+    for n in tool_names:
+        content.append({"type": "tool_use", "name": n, "input": {}})
+    return {"type": "assistant", "message": {"role": "assistant", "content": content}}
+
+
+def _bash(text, command):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": text},
+        {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}
+
+
+def _tool_result():
+    return {"type": "user", "message": {"role": "user",
+            "content": [{"type": "tool_result", "content": "ok"}]}}
+
+
+def _transcript(tmp_path, *entries):
+    p = tmp_path / "transcript.jsonl"
+    p.write_text("\n".join(json.dumps(e) for e in entries), encoding="utf-8")
+    return {"transcript_path": str(p)}
+
+
+# --- opt-in gating --------------------------------------------------------- #
+
+def test_disabled_by_default(tmp_path):
+    payload = _transcript(tmp_path, _user("go"), _assistant("Saved it to memory."))
+    assert verify.verify_claims(payload, _OFF) is None
+
+
+def test_stop_hook_active_never_loops(tmp_path):
+    payload = _transcript(tmp_path, _user("go"), _assistant("Saved it to memory."))
+    payload["stop_hook_active"] = True
+    assert verify.verify_claims(payload, _ON) is None
+
+
+# --- mismatch detection ---------------------------------------------------- #
+
+def test_claim_without_tool_is_flagged(tmp_path):
+    payload = _transcript(tmp_path, _user("go"),
+                          _assistant("Done. I saved that decision to memory."))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
+
+
+def test_claim_backed_by_mcp_tool_passes(tmp_path):
+    payload = _transcript(tmp_path, _user("go"),
+                          _assistant("Saved it to memory.", "mcp__memguard__memory_add"))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_claim_backed_by_bash_passes(tmp_path):
+    payload = _transcript(tmp_path, _user("go"),
+                          _bash("Handoff updated.", "python -m memguard handoff --next x"))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_only_current_turn_counts(tmp_path):
+    """A memory_add in a previous turn does not excuse a fresh unbacked claim."""
+    payload = _transcript(
+        tmp_path,
+        _user("first"), _assistant("saving", "mcp__memguard__memory_add"),
+        _tool_result(), _assistant("saved to memory in that turn"),
+        _user("second"), _assistant("I saved this new note to memory."))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
+
+
+def test_polish_claim_detected(tmp_path):
+    payload = _transcript(tmp_path, _user("zrób"),
+                          _assistant("Gotowe, zapisałem decyzję do pamięci."))
+    assert verify.verify_claims(payload, _ON) is not None
+
+
+def test_no_claim_no_warning(tmp_path):
+    payload = _transcript(tmp_path, _user("go"),
+                          _assistant("I refactored the parser and ran the tests."))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+# --- hook integration ------------------------------------------------------ #
+
+def test_stop_hook_blocks_on_mismatch(root, tmp_path):
+    (root / ".memguard" / "config.yaml").write_text(
+        "verify:\n  enabled: true\n", encoding="utf-8")
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps(_user("go")) + "\n"
+                 + json.dumps(_assistant("Saved it to memory.")), encoding="utf-8")
+    code, _out, err = handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
+    assert code == 2 and "a memory" in err
+
+
+def test_stop_hook_allows_when_disabled(root, tmp_path):
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps(_user("go")) + "\n"
+                 + json.dumps(_assistant("Saved it to memory.")), encoding="utf-8")
+    code, _out, _err = handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
+    assert code == 0

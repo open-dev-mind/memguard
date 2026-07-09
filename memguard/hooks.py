@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from memguard import db, memory, rules, worklog
+from memguard import db, memory, rules, verify, worklog
 from memguard.config import load_config
 from memguard.tokens import count_tokens
 
@@ -151,7 +151,10 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
             return (0, "", "\n".join(notes))
         if event == "stop":
             reason = rules.check_stop(rules.load_rules(root), payload)
-            return (2, "", f"MemGuard: {reason}") if reason else (0, "", "")
+            if reason:
+                return (2, "", f"MemGuard: {reason}")
+            note = verify.verify_claims(payload, load_config(root))
+            return (2, "", f"MemGuard: {note}") if note else (0, "", "")
         if event == "session-start":
             parts = [worklog_index(root, payload), session_index(root, payload)]
             return (0, "\n".join(p for p in parts if p), "")
