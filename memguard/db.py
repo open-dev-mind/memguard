@@ -30,7 +30,12 @@ CREATE TABLE IF NOT EXISTS memories (
     embedding    BLOB,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     accessed_at  TEXT,
-    access_count INTEGER NOT NULL DEFAULT 0
+    access_count INTEGER NOT NULL DEFAULT 0,
+    -- WP3 lifecycle: provenance, superseding, code anchor
+    source_tool  TEXT,
+    session      TEXT,
+    supersedes_id INTEGER,
+    anchor       TEXT
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -93,6 +98,24 @@ def db_path(start: Optional[Path] = None) -> Path:
     return base / DIR_NAME / DB_NAME
 
 
+# Columns added to `memories` after 0.1.0. CREATE TABLE IF NOT EXISTS never
+# alters an existing table, so DBs created earlier need these backfilled.
+_MEMORIES_ADDED_COLUMNS = {
+    "source_tool": "TEXT",
+    "session": "TEXT",
+    "supersedes_id": "INTEGER",
+    "anchor": "TEXT",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Idempotent, additive migration: ALTER in any column an old DB is missing."""
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(memories)")}
+    for name, decl in _MEMORIES_ADDED_COLUMNS.items():
+        if name not in have:
+            conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
+
+
 def connect(path: Optional[Path] = None, *, create: bool = True) -> sqlite3.Connection:
     """Open (and initialise) the memory DB with sane pragmas."""
     p = Path(path) if path is not None else db_path()
@@ -105,6 +128,7 @@ def connect(path: Optional[Path] = None, *, create: bool = True) -> sqlite3.Conn
     conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(_SCHEMA)
+    _migrate(conn)
     conn.commit()
     return conn
 

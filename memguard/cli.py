@@ -97,17 +97,38 @@ def doctor(do_fix: bool, no_probe: bool) -> None:
 @click.option("--from-file", "from_file", type=click.Path(exists=True), default=None,
               help="Read the memory content from a file (e.g. PLAN.md before /clear).")
 @click.option("--no-embed", is_flag=True, help="Skip the embedding call (FTS only).")
-def add(content, mtype, project, tags, from_file, no_embed) -> None:
+@click.option("--supersedes", type=int, default=None,
+              help="Mark this as replacing memory #N (which drops out of recall).")
+@click.option("--anchor", default=None,
+              help="Tie this memory to code (glob 'src/auth/*.py' or 'grep:PATTERN').")
+def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor) -> None:
     """Save a memory."""
     if from_file:
         content = Path(from_file).read_text(encoding="utf-8")
     if not content or not content.strip():
         raise click.ClickException("provide CONTENT or --from-file")
     conn = db.connect()
+    near: list[tuple] = []
     rowid, embedded = mem.add_memory(
         conn, content, mtype, project=project, tags=tags, cfg=load_config(),
-        embed=not no_embed, warn=lambda m: click.echo(f"[warn] {m}", err=True))
+        embed=not no_embed, warn=lambda m: click.echo(f"[warn] {m}", err=True),
+        source_tool="cli", supersedes=supersedes, anchor=anchor,
+        on_near=lambda row, score: near.append((row, score)))
     click.echo(f"saved #{rowid}" + ("" if embedded else " (FTS only)"))
+    for row, score in near:
+        click.echo(f"  note: {int(score * 100)}% similar to #{row['id']} "
+                   f"([{row['type']}] {' '.join(row['content'].split())[:60]}) - "
+                   f"run `memguard supersede {rowid} {row['id']}` if it replaces it")
+
+
+@cli.command()
+@click.argument("new_id", type=int)
+@click.argument("old_id", type=int)
+def supersede(new_id, old_id) -> None:
+    """Record that memory #NEW_ID replaces #OLD_ID (which drops out of recall)."""
+    conn = db.connect()
+    mem.mark_supersedes(conn, new_id, old_id)
+    click.echo(f"#{new_id} now supersedes #{old_id}")
 
 
 @cli.command()

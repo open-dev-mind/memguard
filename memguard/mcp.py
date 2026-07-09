@@ -22,6 +22,10 @@ from memguard.config import load_config, load_dotenv
 
 PROTOCOL_VERSION = "2025-06-18"
 
+# Set at `initialize` from the client's declared name; stored as a memory's
+# provenance (source_tool) so you can tell which CLI wrote a fact.
+_CLIENT_NAME: Optional[str] = None
+
 _PROJECT_DIR_PROP = {
     "type": "string",
     "description": (
@@ -64,16 +68,44 @@ TOOLS = [
                 "content": {"type": "string", "description": "The fact to remember."},
                 "type": {"type": "string", "enum": memory.MEMORY_TYPES, "default": "decision"},
                 "tags": {"type": "string", "description": "Optional comma-separated tags."},
+                "supersedes": {
+                    "type": "integer",
+                    "description": ("Id of a memory this one replaces; the old one drops out of "
+                                    "recall. Use it when a decision changes rather than piling "
+                                    "up contradictory memories."),
+                },
+                "anchor": {
+                    "type": "string",
+                    "description": ("Optional: tie this memory to code so it can be flagged when "
+                                    "orphaned — a glob ('src/auth/*.py') or 'grep:PATTERN'."),
+                },
                 "project_dir": _PROJECT_DIR_PROP,
             },
             "required": ["content"],
         },
     },
     {
+        "name": "memory_supersede",
+        "description": (
+            "Mark that memory #new_id replaces #old_id, so the outdated one drops out of "
+            "recall while staying in history. Use it when a prior decision changes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "new_id": {"type": "integer", "description": "The memory that stays."},
+                "old_id": {"type": "integer", "description": "The memory it replaces."},
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+            "required": ["new_id", "old_id"],
+        },
+    },
+    {
         "name": "memory_context",
         "description": (
             "Get a token-budgeted block of the most relevant project memories "
-            "(optionally focused by a query). Use when you need broad context cheaply."
+            "(optionally focused by a query). Links written as [[#12]] pull that memory "
+            "in as a neighbour. Use when you need broad context cheaply."
         ),
         "inputSchema": {
             "type": "object",
@@ -217,12 +249,25 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
         return _text_result("\n".join(lines))
     if name == "memory_add":
         warns: list[str] = []
+        near: list[tuple] = []
         rowid, embedded = memory.add_memory(
             conn, args["content"], args.get("type", "decision"),
-            tags=args.get("tags"), cfg=cfg, warn=warns.append)
+            tags=args.get("tags"), cfg=cfg, warn=warns.append,
+            source_tool=_CLIENT_NAME or "mcp",
+            supersedes=args.get("supersedes"), anchor=args.get("anchor"),
+            on_near=lambda row, score: near.append((row, score)))
         note = " (FTS only)" if not embedded else ""
         suffix = f" [{'; '.join(warns)}]" if warns else ""
-        return _text_result(f"Saved memory #{rowid}{note}.{suffix}")
+        hint = ""
+        if near:
+            row, score = near[0]
+            hint = (f" Note: {int(score * 100)}% similar to #{row['id']}; if this replaces it, "
+                    f"call memory_supersede(new_id={rowid}, old_id={row['id']}).")
+        return _text_result(f"Saved memory #{rowid}{note}.{suffix}{hint}")
+    if name == "memory_supersede":
+        memory.mark_supersedes(conn, int(args["new_id"]), int(args["old_id"]))
+        return _text_result(f"#{args['new_id']} now supersedes #{args['old_id']} "
+                            "(the old memory drops out of recall).")
     if name == "memory_context":
         block = memory.build_context(conn, budget=int(args.get("budget", 1500)),
                                      query=args.get("query"), cfg=cfg)
@@ -277,7 +322,10 @@ def handle_message(msg: dict, conn=None) -> Optional[dict]:
                  "error": {"code": code, "message": message}} if has_id else None)
 
     if method == "initialize":
-        client_ver = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL_VERSION
+        params = msg.get("params") or {}
+        global _CLIENT_NAME  # noqa: PLW0603 - server-wide provenance, set once at handshake
+        _CLIENT_NAME = (params.get("clientInfo") or {}).get("name") or None
+        client_ver = params.get("protocolVersion") or PROTOCOL_VERSION
         return ok({
             "protocolVersion": client_ver,
             "capabilities": {"tools": {"listChanged": False}},

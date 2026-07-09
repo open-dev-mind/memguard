@@ -20,6 +20,24 @@ from memguard.tokens import count_tokens
 
 MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "pattern", "preference"]
 _RRF_K = 60
+_DEFAULT_SUPERSEDE_THRESHOLD = 0.9
+
+# A memory is "superseded" once another row points at it via supersedes_id.
+# Superseded rows stay in the DB for history but drop out of recall/context.
+_ACTIVE = "id NOT IN (SELECT supersedes_id FROM memories WHERE supersedes_id IS NOT NULL)"
+
+# `[[#12]]` in a memory's content links to memory #12; memory_context pulls
+# those 1-hop neighbours in alongside a hit, within the token budget.
+_LINK_RE = re.compile(r"\[\[#(\d+)\]\]")
+
+
+def _link_ids(content: str) -> list[int]:
+    seen: list[int] = []
+    for m in _LINK_RE.findall(content or ""):
+        i = int(m)
+        if i not in seen:
+            seen.append(i)
+    return seen
 
 
 # --------------------------------------------------------------------------- #
@@ -81,8 +99,22 @@ def add_memory(
     cfg: Optional[dict] = None,
     embed: bool = True,
     warn: Optional[Callable[[str], None]] = None,
+    source_tool: Optional[str] = None,
+    session: Optional[str] = None,
+    supersedes: Optional[int] = None,
+    anchor: Optional[str] = None,
+    on_near: Optional[Callable[[sqlite3.Row, float], None]] = None,
+    supersede_threshold: float = _DEFAULT_SUPERSEDE_THRESHOLD,
 ) -> tuple[int, bool]:
-    """Insert a memory; embedding is best-effort. Returns (rowid, embedded)."""
+    """Insert a memory; embedding is best-effort. Returns (rowid, embedded).
+
+    Provenance (*source_tool*/*session*) and *anchor* are stored as given.
+    *supersedes* records that this memory replaces #N (which then drops out of
+    recall). When embeddings are on and no explicit *supersedes* is passed, a
+    near-duplicate above *supersede_threshold* is reported via *on_near* — the
+    caller turns that into a "may supersede #N" hint. The add itself never
+    blocks: detection is advisory, superseding is an explicit act.
+    """
     if not content or not content.strip():
         raise ValueError("empty memory content")
     cfg = cfg or load_config()
@@ -94,13 +126,45 @@ def add_memory(
         except EmbedError as exc:
             if warn:
                 warn(f"embedding skipped ({exc}); stored without vector")
+    if vec is not None and supersedes is None and on_near is not None:
+        near = _nearest_active(conn, vec, project=project)
+        if near is not None and near[1] >= supersede_threshold:
+            on_near(near[0], near[1])
     cur = conn.execute(
-        "INSERT INTO memories (type, content, project, tags, embedding) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO memories (type, content, project, tags, embedding, "
+        "source_tool, session, supersedes_id, anchor) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (mtype, content.strip(), project, _tags_to_json(tags),
-         vec_to_blob(vec) if vec else None),
+         vec_to_blob(vec) if vec else None,
+         source_tool, session, supersedes, anchor),
     )
     conn.commit()
     return int(cur.lastrowid), vec is not None
+
+
+def _nearest_active(conn, qvec, *, project: Optional[str] = None,
+                    exclude_id: Optional[int] = None) -> Optional[tuple[sqlite3.Row, float]]:
+    """Most cosine-similar non-superseded memory to *qvec*, with its score."""
+    sql = f"SELECT * FROM memories WHERE embedding IS NOT NULL AND {_ACTIVE}"
+    params: list[object] = []
+    if project:
+        sql += " AND project = ?"
+        params.append(project)
+    if exclude_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_id)
+    best: Optional[tuple[sqlite3.Row, float]] = None
+    for row in conn.execute(sql, params).fetchall():
+        score = cosine(qvec, blob_to_vec(row["embedding"]))
+        if best is None or score > best[1]:
+            best = (row, score)
+    return best
+
+
+def mark_supersedes(conn: sqlite3.Connection, new_id: int, old_id: int) -> None:
+    """Record after the fact that memory #new_id supersedes #old_id."""
+    conn.execute("UPDATE memories SET supersedes_id = ? WHERE id = ?", (old_id, new_id))
+    conn.commit()
 
 
 # --------------------------------------------------------------------------- #
@@ -112,7 +176,8 @@ def _fts_rows(conn, query, *, limit, project, mtype, match_any=False) -> list[sq
     if match is None:
         return []
     sql = ["SELECT m.* FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid",
-           "WHERE memories_fts MATCH ?"]
+           "WHERE memories_fts MATCH ?",
+           f"AND m.{_ACTIVE}"]
     params: list[object] = [match]
     if project:
         sql.append("AND m.project = ?")
@@ -129,7 +194,7 @@ def _fts_rows(conn, query, *, limit, project, mtype, match_any=False) -> list[sq
 
 
 def _vec_rows(conn, qvec, *, limit, project, mtype) -> list[sqlite3.Row]:
-    sql = "SELECT * FROM memories WHERE embedding IS NOT NULL"
+    sql = f"SELECT * FROM memories WHERE embedding IS NOT NULL AND {_ACTIVE}"
     params: list[object] = []
     if project:
         sql += " AND project = ?"
@@ -213,23 +278,45 @@ def build_context(
         rows = search(conn, query, mode="hybrid", limit=25, project=project,
                       cfg=cfg, touch_hits=True)
     else:
-        sql = "SELECT * FROM memories"
+        sql = f"SELECT * FROM memories WHERE {_ACTIVE}"
         params: list[object] = []
         if project:
-            sql += " WHERE project = ?"
+            sql += " AND project = ?"
             params.append(project)
         sql += " ORDER BY access_count DESC, created_at DESC LIMIT 50"
         rows = conn.execute(sql, params).fetchall()
 
     lines = [header]
     used = count_tokens(header)
-    for r in rows:
-        line = f"- [{r['type']}] {_one_line(r['content'])}"
+    included: set[int] = set()
+
+    def _fits(line: str) -> bool:
+        nonlocal used
         t = count_tokens(line)
         if used + t > budget:
-            break
+            return False
         lines.append(line)
         used += t
+        return True
+
+    for r in rows:
+        if not _fits(f"- [{r['type']}] {_one_line(r['content'])}"):
+            break
+        included.add(r["id"])
+
+    # 1-hop link expansion: pull the [[#N]] neighbours of what we included.
+    for r in rows:
+        if r["id"] not in included:
+            continue
+        for lid in _link_ids(r["content"]):
+            if lid in included:
+                continue
+            nrow = conn.execute("SELECT * FROM memories WHERE id = ?", (lid,)).fetchone()
+            if nrow is None:
+                continue
+            if not _fits(f"  -> [{nrow['type']}] (#{nrow['id']}) {_one_line(nrow['content'])}"):
+                return "\n".join(lines) if len(lines) > 1 else ""
+            included.add(lid)
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
@@ -243,6 +330,13 @@ def stats(conn: sqlite3.Connection) -> dict:
             "SELECT type, COUNT(*) AS n FROM memories GROUP BY type ORDER BY n DESC")
     }
     return {"total": total, "embedded": embedded, "by_type": by_type}
+
+
+def anchored(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Memories tied to code by an `anchor` (glob or `grep:` pattern)."""
+    return conn.execute(
+        "SELECT id, anchor, content FROM memories "
+        "WHERE anchor IS NOT NULL AND anchor != ''").fetchall()
 
 
 def reembed(

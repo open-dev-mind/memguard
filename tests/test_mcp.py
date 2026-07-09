@@ -29,7 +29,7 @@ def test_initialized_notification_no_reply(conn):
 def test_tools_list(conn):
     resp = _call(conn, "tools/list")
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert names == {"memory_search", "memory_add", "memory_context",
+    assert names == {"memory_search", "memory_add", "memory_context", "memory_supersede",
                      "handoff_get", "handoff_set",
                      "questions_list", "question_add", "question_close"}
     for t in resp["result"]["tools"]:

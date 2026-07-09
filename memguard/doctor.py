@@ -14,6 +14,8 @@ doctor would green-light a registration `init` never actually writes.
 
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -160,6 +162,56 @@ def _check_db(root: Path) -> tuple[Check, Optional[object]]:
     return Check("database", OK, "quick_check ok"), conn
 
 
+_ANCHOR_SKIP_DIRS = {".git", ".memguard", "node_modules", ".venv", "venv",
+                     "__pycache__", "dist", "build", ".mypy_cache", ".pytest_cache"}
+_ANCHOR_MAX_FILES = 3000
+_ANCHOR_MAX_BYTES = 1_000_000
+
+
+def _grep_hit(root: Path, rx: "re.Pattern") -> bool:
+    """Bounded content search: True as soon as any text file matches *rx*."""
+    checked = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _ANCHOR_SKIP_DIRS]
+        for fn in filenames:
+            checked += 1
+            if checked > _ANCHOR_MAX_FILES:
+                return False
+            fp = Path(dirpath) / fn
+            try:
+                if fp.stat().st_size > _ANCHOR_MAX_BYTES:
+                    continue
+                text = fp.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if rx.search(text):
+                return True
+    return False
+
+
+def _anchor_orphaned(root: Path, anchor: str) -> bool:
+    """A memory is orphaned when its anchor resolves to nothing in the tree."""
+    if anchor.startswith("grep:"):
+        try:
+            rx = re.compile(anchor[len("grep:"):])
+        except re.error:
+            return False  # a broken regex isn't an orphan — not this check's job
+        return not _grep_hit(root, rx)
+    return not any(root.glob(anchor))
+
+
+def _check_anchors(root: Path, conn) -> Check:
+    rows = mem.anchored(conn)
+    if not rows:
+        return Check("anchors", OK, "no anchored memories")
+    orphans = [r for r in rows if _anchor_orphaned(root, r["anchor"])]
+    if orphans:
+        sample = ", ".join(f"#{r['id']} ({r['anchor']})" for r in orphans[:3])
+        return Check("anchors", WARN,
+                     f"{len(orphans)}/{len(rows)} anchored memory(ies) orphaned: {sample}")
+    return Check("anchors", OK, f"{len(rows)} anchored memory(ies) resolve")
+
+
 def _check_rules(root: Path) -> Check:
     problems = rules_mod.validate_rules(root)
     if problems:
@@ -176,6 +228,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     if conn is not None:
         try:
             checks.append(_check_coverage(conn, cfg))
+            checks.append(_check_anchors(root, conn))
         finally:
             conn.close()
 
