@@ -51,6 +51,16 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -m memguard hook pre-compact"
+          }
+        ]
+      }
     ]
   }
 }

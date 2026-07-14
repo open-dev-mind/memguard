@@ -189,3 +189,41 @@ def test_report_includes_roi_section_when_scanned(root, conn, cfg):
 def test_report_omits_roi_section_when_empty(root, conn):
     from memguard.report import build_report
     assert "Recall ROI" not in build_report(conn, root)
+
+
+# --- work-state extraction (PreCompact) --------------------------------------- #
+
+def _user(text, ts=None):
+    d = {"type": "user", "message": {"role": "user", "content": text}}
+    if ts:
+        d["timestamp"] = ts
+    return json.dumps(d)
+
+
+def _assistant_edit(tool, file_path):
+    return json.dumps({"type": "assistant",
+                       "message": {"content": [{"type": "tool_use", "name": tool,
+                                                "input": {"file_path": file_path}}]}})
+
+
+def test_work_state_takes_last_real_prompt_and_recent_files():
+    lines = [_user("first task", ts="2026-07-14T10:00:00.000Z"),
+             _assistant_edit("Edit", "a.py"),
+             _user("<command-name>/clear</command-name>"),
+             _user("Caveat: the messages below were generated..."),
+             _user("actual latest task: fix the parser"),
+             _assistant_edit("Write", "b.py"),
+             _assistant_edit("Edit", "a.py")]  # re-edit moves a.py to the end
+    st = roi.work_state(lines)
+    assert st["last_prompt"] == "actual latest task: fix the parser"
+    assert st["files"] == ["b.py", "a.py"]
+    assert st["started_at"] == "2026-07-14T10:00:00.000Z"
+
+
+def test_work_state_handles_block_content_and_garbage():
+    prompt = json.dumps({"type": "user",
+                         "message": {"content": [{"type": "text", "text": "block prompt"},
+                                                 {"type": "tool_result", "content": "x"}]}})
+    st = roi.work_state(["garbage", prompt])
+    assert st["last_prompt"] == "block prompt"
+    assert st["files"] == [] and st["started_at"] == ""

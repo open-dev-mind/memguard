@@ -21,7 +21,8 @@ from memguard import db, memory, report, roi, rules, scopes, verify, worklog
 from memguard.config import load_config
 from memguard.tokens import count_tokens
 
-EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start", "user-prompt-submit")
+EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
+          "user-prompt-submit", "pre-compact")
 
 
 def _root_for(payload: dict) -> Optional[Path]:
@@ -222,6 +223,59 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
             pconn.close()
 
 
+def pre_compact(root: Optional[Path], payload: dict) -> str:
+    """Compaction insurance (WP6 stage 3): snapshot the work state into the
+    handoff right before the transcript is summarized away.
+
+    Compaction is where sessions lose the thread — whatever the summary drops
+    is gone. The handoff survives it (re-injected at session start), so just
+    before compacting we mine the transcript for the last real user task and
+    the recently edited files, and store that as handoff progress.
+
+    A handoff already updated *during this session* is fresher and almost
+    certainly better written than this extract — never overwrite it. Returns a
+    stderr note ("" when nothing was written).
+    """
+    cfg = load_config(root)
+    if not cfg["precompact"].get("enabled", True):
+        return ""
+    tp = payload.get("transcript_path")
+    if tp:
+        path = Path(tp)
+    else:
+        sid = payload.get("session_id")
+        if not sid or root is None:
+            return ""
+        path = roi.transcript_dir(root) / f"{sid}.jsonl"
+    if not path.is_file():
+        return ""
+    state = roi.work_state(path.read_text(encoding="utf-8",
+                                          errors="replace").splitlines())
+    if not state["last_prompt"] and not state["files"]:
+        return ""
+    conn = _connect(root)
+    try:
+        row = worklog.get_handoff(conn)
+        # transcript timestamps are ISO-8601 UTC, handoff.updated_at is
+        # sqlite's UTC "YYYY-MM-DD HH:MM:SS" — normalize to compare
+        started = state["started_at"].replace("T", " ")[:19]
+        if row is not None and started and str(row["updated_at"]) >= started:
+            return ""
+        parts = []
+        if state["last_prompt"]:
+            task = " ".join(state["last_prompt"].split())
+            if len(task) > 160:
+                task = task[:159] + "~"
+            parts.append(f"task: '{task}'")
+        if state["files"]:
+            names = ", ".join(Path(f).name for f in state["files"])
+            parts.append(f"recently edited: {names}")
+        worklog.set_handoff(conn, progress="[pre-compact snapshot] " + "; ".join(parts))
+        return "MemGuard: handoff snapshot saved before compaction"
+    finally:
+        conn.close()
+
+
 def _roi_autoscan(root: Optional[Path]) -> None:
     """Incremental transcript mining at session start (WP6 ROI loop). Bounded
     by roi.max_files and keyed by file size, so a quiet project costs one
@@ -269,6 +323,8 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
             return (0, "\n".join(p for p in parts if p), "")
         if event == "user-prompt-submit":
             return (0, recall_block(root, payload), "")
+        if event == "pre-compact":
+            return (0, "", pre_compact(root, payload))
         return (0, "", f"[memguard] unknown hook event '{event}'")
     except Exception as exc:  # noqa: BLE0001 - a hook must never brick the session
         return (0, "", f"[memguard] hook error (fail-open): {exc}")

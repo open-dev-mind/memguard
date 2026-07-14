@@ -145,6 +145,71 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# work-state extraction (WP6 stage 3: PreCompact insurance)
+# --------------------------------------------------------------------------- #
+
+_EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+_MAX_FILES = 5
+
+
+def _prompt_text(content) -> str:
+    """Plain text of a user entry; '' for tool-result-only or wrapper entries."""
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = " ".join(b.get("text") or "" for b in content
+                        if isinstance(b, dict) and b.get("type") == "text")
+    else:
+        return ""
+    text = text.strip()
+    # command wrappers, hook echoes and caveat preambles are not the user's task
+    if not text or text.startswith("<") or text.startswith("Caveat:"):
+        return ""
+    return text
+
+
+def work_state(lines: list[str]) -> dict:
+    """Model-free work-state snapshot of a session transcript.
+
+    Returns {last_prompt, files, started_at}: the newest real user prompt (the
+    task in the user's own words), the most recently edited files, and the
+    session's first timestamp (so callers can tell whether a handoff was
+    already updated during this session).
+    """
+    last_prompt = ""
+    files: list[str] = []
+    started_at = ""
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if not started_at and entry.get("timestamp"):
+            started_at = str(entry["timestamp"])
+        etype = entry.get("type")
+        if etype == "user":
+            text = _prompt_text((entry.get("message") or {}).get("content"))
+            if text:
+                last_prompt = text
+        elif etype == "assistant":
+            content = (entry.get("message") or {}).get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if (isinstance(block, dict) and block.get("type") == "tool_use"
+                        and block.get("name") in _EDIT_TOOLS):
+                    fp = (block.get("input") or {}).get("file_path")
+                    if fp:
+                        if fp in files:
+                            files.remove(fp)
+                        files.append(fp)  # most recent last
+    return {"last_prompt": last_prompt, "files": files[-_MAX_FILES:],
+            "started_at": started_at}
+
+
+# --------------------------------------------------------------------------- #
 # scanning + storage
 # --------------------------------------------------------------------------- #
 

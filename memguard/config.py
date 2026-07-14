@@ -59,6 +59,11 @@ DEFAULTS: dict[str, Any] = {
         "penalty": 0.05,        # zero-ROI memories must clear min_score+penalty
         "min_injections": 3,    # don't judge a memory before this many injections
     },
+    "precompact": {
+        # WP6 stage 3: snapshot work state into the handoff right before
+        # context compaction (never overwrites a handoff updated this session).
+        "enabled": True,
+    },
     "verify": {
         # Experimental Stop-hook (Claude only): warn when a reply claims a
         # memory/handoff/question action whose tool never ran this turn.

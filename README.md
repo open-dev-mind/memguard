@@ -247,6 +247,13 @@ Wpis wstrzykiwany wielokrotnie i nigdy nieużyty dostaje karę: musi przebić
 `min_score + roi.penalty`, więc przestaje zaśmiecać kontekst. Podgląd:
 `memguard roi` (co zmarnowane, co pracuje) i sekcja w `memguard report`.
 
+**Ubezpieczenie od kompakcji (`PreCompact`).** Kompakcja kontekstu to moment,
+w którym sesja gubi wątek — czego streszczenie nie zachowa, tego nie ma. Tuż
+przed kompakcją MemGuard wyciąga z transkryptu ostatnie zadanie użytkownika i
+ostatnio edytowane pliki i zapisuje je do handoffu (który przeżywa kompakcję i
+wraca na starcie sesji). Handoff zaktualizowany w tej sesji przez agenta ma
+pierwszeństwo — automat nigdy go nie nadpisuje.
+
 ---
 
 ## Codzienne użycie — reguły
@@ -340,6 +347,8 @@ roi:
   auto_scan: true       # przyrostowy skan transkryptów na starcie sesji
   penalty: 0.05         # wpis o zerowym ROI musi przebić min_score+penalty
   min_injections: 3     # nie oceniaj wpisu przed tyloma wstrzyknięciami
+precompact:
+  enabled: true         # snapshot stanu pracy do handoffu przed kompakcją
 ```
 
 Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[local-embeddings]"`.
@@ -416,7 +425,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 238 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 245 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -426,6 +435,19 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.4.0 — 2026-07-14
+Ubezpieczenie od kompakcji (WP6 etap 3) — domyka cały pakiet oszczędzania
+kontekstu (0.3.0 cichy recall → 0.3.1 pętla ROI → 0.4.0 PreCompact).
+
+- **Hook `PreCompact`** — tuż przed kompakcją kontekstu MemGuard wyciąga
+  z transkryptu ostatnie zadanie użytkownika i ostatnio edytowane pliki
+  i zapisuje je do handoffu (`[pre-compact snapshot]` w progress), który
+  przeżywa kompakcję i wraca na starcie sesji.
+- **Ręczny handoff ma pierwszeństwo** — snapshot nigdy nie nadpisuje handoffu
+  zaktualizowanego w trakcie bieżącej sesji; goal/next_step nie są ruszane.
+- Rejestracja przez `memguard init` / `doctor --fix` (szóste zdarzenie hooka);
+  wyłączenie: `precompact.enabled: false`.
 
 ### 0.3.1 — 2026-07-14
 Pętla ROI (WP6 etap 2): recall, który sam się stroi. Schemat: addytywnie

@@ -239,3 +239,69 @@ def test_internal_error_fails_open(root, monkeypatch):
     code, _out, err = handle_hook("pre-tool-use", {"cwd": str(root), "tool_name": "Edit",
                                                    "tool_input": {"file_path": "x"}})
     assert code == 0 and "fail-open" in err
+
+
+# --- pre-compact: handoff snapshot before compaction ------------------------- #
+
+def _transcript(tmp_path, *lines, name="sess.jsonl"):
+    import json as _json
+    f = tmp_path / name
+    rows = [_json.dumps({"type": "user", "timestamp": "2026-07-14T10:00:00.000Z",
+                         "message": {"role": "user", "content": "napraw parser recallu"}}),
+            _json.dumps({"type": "assistant",
+                         "message": {"content": [{"type": "tool_use", "name": "Edit",
+                                                  "input": {"file_path": "hooks.py"}}]}})]
+    f.write_text("\n".join(rows + list(lines)) + "\n", encoding="utf-8")
+    return f
+
+
+def test_pre_compact_snapshots_into_empty_handoff(root, conn, tmp_path):
+    from memguard import worklog
+    f = _transcript(tmp_path)
+    code, out, err = handle_hook("pre-compact",
+                                 {"cwd": str(root), "transcript_path": str(f)})
+    assert code == 0 and out == "" and "snapshot" in err
+    row = worklog.get_handoff(conn)
+    assert "napraw parser recallu" in row["progress"]
+    assert "hooks.py" in row["progress"]
+    assert row["goal"] is None  # only progress is auto-written
+
+
+def test_pre_compact_never_overwrites_fresh_handoff(root, conn, tmp_path):
+    from memguard import worklog
+    worklog.set_handoff(conn, progress="agent wrote this during the session")
+    f = _transcript(tmp_path)  # transcript started 2026-07-14, handoff is 'now'
+    code, _out, err = handle_hook("pre-compact",
+                                  {"cwd": str(root), "transcript_path": str(f)})
+    assert code == 0 and err == ""
+    assert worklog.get_handoff(conn)["progress"] == "agent wrote this during the session"
+
+
+def test_pre_compact_replaces_stale_handoff_progress_keeps_goal(root, conn, tmp_path):
+    from memguard import worklog
+    worklog.set_handoff(conn, goal="wielki cel", progress="stare")
+    conn.execute("UPDATE handoff SET updated_at = '2020-01-01 00:00:00'")
+    conn.commit()
+    f = _transcript(tmp_path)
+    _code, _out, err = handle_hook("pre-compact",
+                                   {"cwd": str(root), "transcript_path": str(f)})
+    assert "snapshot" in err
+    row = worklog.get_handoff(conn)
+    assert row["goal"] == "wielki cel"
+    assert "[pre-compact snapshot]" in row["progress"]
+
+
+def test_pre_compact_can_be_disabled(root, conn, tmp_path):
+    from memguard import worklog
+    _write_cfg(root, "precompact:\n  enabled: false\n")
+    f = _transcript(tmp_path)
+    code, _out, err = handle_hook("pre-compact",
+                                  {"cwd": str(root), "transcript_path": str(f)})
+    assert code == 0 and err == ""
+    assert worklog.get_handoff(conn) is None
+
+
+def test_pre_compact_missing_transcript_is_quiet(root, conn):
+    code, out, err = handle_hook("pre-compact",
+                                 {"cwd": str(root), "session_id": "nope"})
+    assert (code, out, err) == (0, "", "")

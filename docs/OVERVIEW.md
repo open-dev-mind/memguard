@@ -50,7 +50,7 @@ Bez SDK, bez zależności — mały serwer to niezawodny serwer. Udostępnia 9 n
 to właśnie one sprawiają, że agent **sam** zapisuje i przywołuje pamięć, bez
 proszenia przez dewelopera.
 
-**Hooki Claude Code** (rejestrowane w `.claude/settings.json`) — pięć zdarzeń:
+**Hooki Claude Code** (rejestrowane w `.claude/settings.json`) — sześć zdarzeń:
 
 | Hook | Kiedy | Co robi |
 |---|---|---|
@@ -59,6 +59,7 @@ proszenia przez dewelopera.
 | `PreToolUse` | przed każdym narzędziem | egzekwuje reguły blokujące (edycje, komendy) |
 | `PostToolUse` | po edycji | uruchamia komendy (np. formatter) |
 | `Stop` | gdy agent chce skończyć | `require_before_stop` + eksperymentalna weryfikacja deklaracji |
+| `PreCompact` | tuż przed kompakcją kontekstu | snapshot stanu pracy (ostatnie zadanie + edytowane pliki) do handoffu; nigdy nie nadpisuje handoffu zaktualizowanego w tej sesji |
 
 **Migracje bazy są addytywne** — nowe kolumny/tabele dokładają się same przy
 `connect` (`CREATE TABLE IF NOT EXISTS` + `ALTER ADD COLUMN`), więc upgrade jest

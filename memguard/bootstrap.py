@@ -47,6 +47,8 @@ roi:                    # offline transcript mining: was an injected memory used
   enabled: true
   auto_scan: true       # incremental scan at session start (Claude Code transcripts)
   penalty: 0.05         # repeatedly-unused memories must clear min_score+penalty
+precompact:             # snapshot work state into the handoff before compaction
+  enabled: true
 context:
   default_budget: 1500
 verify:                 # experimental (Claude only): flag claims not backed by a tool call
@@ -212,6 +214,7 @@ HOOK_DEFS: dict[str, dict] = {
     "SessionStart": {"hooks": [{"type": "command", "command": _HOOK_CMD + "session-start"}]},
     "UserPromptSubmit": {"hooks": [{"type": "command",
                                     "command": _HOOK_CMD + "user-prompt-submit"}]},
+    "PreCompact": {"hooks": [{"type": "command", "command": _HOOK_CMD + "pre-compact"}]},
 }
 
 GITIGNORE_LINES = [".memguard/memory.db", ".memguard/memory.db-wal", ".memguard/memory.db-shm"]
