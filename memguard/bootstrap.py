@@ -43,6 +43,10 @@ session_start:          # micro-index at session start (instead of a context dum
   enabled: true
   budget_tokens: 250
   top: 5
+roi:                    # offline transcript mining: was an injected memory used?
+  enabled: true
+  auto_scan: true       # incremental scan at session start (Claude Code transcripts)
+  penalty: 0.05         # repeatedly-unused memories must clear min_score+penalty
 context:
   default_budget: 1500
 verify:                 # experimental (Claude only): flag claims not backed by a tool call

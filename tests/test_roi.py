@@ -1,0 +1,191 @@
+"""WP6 stage 2: ROI loop — transcript mining, idempotent scans, aggregates.
+
+Transcripts are synthetic JSONL in the shape Claude Code writes (attachment
+entries for hook injections, assistant entries for usage signals); the fake
+home fixture keeps everything offline and isolated.
+"""
+
+from __future__ import annotations
+
+import json
+
+from click.testing import CliRunner
+
+from memguard import memory as mem
+from memguard import roi
+from memguard.cli import cli
+
+_CFG = {"embedding": {"provider": "none"}}
+
+
+def _attachment(*item_lines):
+    block = ("<memguard-recall>Possibly relevant memory:\n"
+             + "\n".join(item_lines) + "\n</memguard-recall>")
+    return json.dumps({"type": "attachment",
+                       "attachment": {"type": "hook_success",
+                                      "hookEvent": "UserPromptSubmit",
+                                      "content": block}})
+
+
+def _assistant_text(text):
+    return json.dumps({"type": "assistant",
+                       "message": {"role": "assistant",
+                                   "content": [{"type": "text", "text": text}]}})
+
+
+def _assistant_get(mid, scope=None):
+    args = {"id": mid}
+    if scope:
+        args["scope"] = scope
+    return json.dumps({"type": "assistant",
+                       "message": {"content": [{"type": "tool_use",
+                                                "name": "mcp__memguard__memory_get",
+                                                "input": args}]}})
+
+
+def _resolver(mapping):
+    return lambda scope, mid: mapping.get((scope, mid))
+
+
+# --- transcript location ----------------------------------------------------- #
+
+def test_transcript_dir_munges_path(root, fake_home):
+    tdir = roi.transcript_dir(root)
+    assert tdir.parent == fake_home / ".claude" / "projects"
+    assert tdir.name == "".join(c if c.isalnum() or c == "-" else "-" for c in str(root))
+
+
+def test_claude_config_dir_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "custom"))
+    assert roi.claude_projects_dir() == tmp_path / "custom" / "projects"
+
+
+# --- parsing ------------------------------------------------------------------ #
+
+def test_parse_memory_get_is_strong_signal():
+    lines = [_attachment("- #5 [bugfix] Path.glob snippet... -> memory_get(5)"),
+             _assistant_get(5)]
+    out = roi.parse_transcript(lines, _resolver({}))
+    assert out[("project", 5)]["used"] == 2
+    assert out[("project", 5)]["injected"] == 1
+    assert out[("project", 5)]["tokens"] > 0
+
+
+def test_parse_content_overlap_is_weak_signal():
+    content = "doctor reuses bootstrap detection paths validation registration"
+    lines = [_attachment("- #1 [decision] doctor reuses bootstrap... -> memory_get(1)"),
+             _assistant_text("I checked how doctor reuses the bootstrap detection "
+                             "and validation of registration paths before editing.")]
+    out = roi.parse_transcript(lines, _resolver({("project", 1): content}))
+    assert out[("project", 1)]["used"] == 1
+
+
+def test_parse_no_signal_means_wasted():
+    lines = [_attachment("- #7 [decision] something specific enough"),
+             _assistant_text("totally unrelated reply about css styling")]
+    out = roi.parse_transcript(lines, _resolver({("project", 7): "very distinctive "
+                                                 "sqlalchemy sessionmaker configuration"}))
+    assert out[("project", 7)]["used"] == 0
+
+
+def test_parse_user_scope_and_old_format_lines():
+    lines = [_attachment("- [user] #2 [preference] short user note",
+                         "- [decision] pre-0.3.0 line without an id"),
+             _assistant_get(2, scope="user")]
+    out = roi.parse_transcript(lines, _resolver({}))
+    assert list(out) == [("user", 2)]
+    assert out[("user", 2)]["used"] == 2
+
+
+def test_parse_survives_garbage_lines():
+    lines = ["not json at all", json.dumps(["a", "list"]),
+             _attachment("- #3 [pattern] resilient parsing entry")]
+    out = roi.parse_transcript(lines, _resolver({}))
+    assert out[("project", 3)]["used"] == 0
+
+
+# --- scanning ------------------------------------------------------------------ #
+
+def _tdir(root):
+    d = roi.transcript_dir(root)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def test_scan_project_upserts_and_skips_unchanged(root, conn):
+    tdir = _tdir(root)
+    f = tdir / "s1.jsonl"
+    f.write_text(_attachment("- #4 [decision] scan me entry") + "\n", encoding="utf-8")
+    assert roi.scan_project(conn, root, resolve_content=_resolver({})) == (1, 0)
+    rows = conn.execute("SELECT * FROM recall_roi").fetchall()
+    assert len(rows) == 1 and rows[0]["session_id"] == "s1" and rows[0]["used"] == 0
+    # unchanged size -> skipped
+    assert roi.scan_project(conn, root, resolve_content=_resolver({})) == (0, 1)
+    # session grew (agent used the memory) -> rescanned, row replaced
+    with f.open("a", encoding="utf-8") as fh:
+        fh.write(_assistant_get(4) + "\n")
+    assert roi.scan_project(conn, root, resolve_content=_resolver({})) == (1, 0)
+    rows = conn.execute("SELECT * FROM recall_roi").fetchall()
+    assert len(rows) == 1 and rows[0]["used"] == 2
+
+
+def test_scan_project_without_transcripts_is_quiet(root, conn):
+    assert roi.scan_project(conn, root) == (0, 0)
+
+
+# --- aggregates ------------------------------------------------------------------ #
+
+def _seed_roi(conn, mid, sessions, *, used=0, tokens=20, scope="project"):
+    for i in range(sessions):
+        conn.execute(
+            "INSERT INTO recall_roi (session_id, scope, memory_id, injected, used, tokens) "
+            "VALUES (?, ?, ?, 1, ?, ?)", (f"s{mid}-{i}", scope, mid, used, tokens))
+    conn.commit()
+
+
+def test_zero_roi_needs_min_injections_and_no_use(conn):
+    _seed_roi(conn, 1, 3, used=0)      # dead: 3 injections, never used
+    _seed_roi(conn, 2, 3, used=2)      # alive: used
+    _seed_roi(conn, 3, 2, used=0)      # too early to judge
+    assert roi.zero_roi(conn, 3) == {("project", 1)}
+
+
+def test_format_summary_lists_dead_and_used(conn, cfg):
+    mem.add_memory(conn, "the wasted entry about caching layers", cfg=cfg, embed=False)
+    mem.add_memory(conn, "the useful entry about auth flows", cfg=cfg, embed=False)
+    _seed_roi(conn, 1, 2, used=0, tokens=50)
+    _seed_roi(conn, 2, 3, used=2, tokens=15)
+    text = roi.format_summary(conn)
+    assert "never used" in text and "#1" in text and "~100 tokens" in text
+    assert "memory_get" in text and "#2 in 3/3" in text
+
+
+def test_format_summary_empty(conn):
+    assert "no scanned injections" in roi.format_summary(conn)
+
+
+# --- CLI + report ------------------------------------------------------------------ #
+
+def test_cli_roi_scans_and_reports(root, conn):
+    tdir = _tdir(root)
+    (tdir / "s9.jsonl").write_text(
+        _attachment("- #4 [decision] cli scan entry") + "\n", encoding="utf-8")
+    r = CliRunner(mix_stderr=False).invoke(cli, ["roi"], catch_exceptions=False)
+    assert r.exit_code == 0
+    assert "scanned 1 transcript(s)" in r.stdout and "Recall ROI:" in r.stdout
+
+
+def test_cli_roi_without_transcripts_errors(root):
+    r = CliRunner(mix_stderr=False).invoke(cli, ["roi"])
+    assert r.exit_code != 0 and "no Claude Code transcripts" in r.stderr
+
+
+def test_report_includes_roi_section_when_scanned(root, conn, cfg):
+    from memguard.report import build_report
+    _seed_roi(conn, 1, 2, used=0)
+    assert "Recall ROI" in build_report(conn, root)
+
+
+def test_report_omits_roi_section_when_empty(root, conn):
+    from memguard.report import build_report
+    assert "Recall ROI" not in build_report(conn, root)

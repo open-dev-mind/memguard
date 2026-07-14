@@ -87,6 +87,28 @@ CREATE TABLE IF NOT EXISTS recall_log (
     PRIMARY KEY (session_id, scope, memory_id)
 );
 
+-- WP6 ROI loop: per-session outcome of every recall injection, mined offline
+-- from Claude Code transcripts (roi.py). used: 0 = never consumed, 1 = content
+-- overlap in assistant text, 2 = explicit memory_get. Aggregates over this
+-- table demote memories that keep getting injected but never used.
+CREATE TABLE IF NOT EXISTS recall_roi (
+    session_id   TEXT NOT NULL,
+    scope        TEXT NOT NULL DEFAULT 'project',
+    memory_id    INTEGER NOT NULL,
+    injected     INTEGER NOT NULL DEFAULT 1,
+    used         INTEGER NOT NULL DEFAULT 0,
+    tokens       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, scope, memory_id)
+);
+
+-- Which transcript files were already mined, keyed by size so a grown file
+-- (session continued) is rescanned and an unchanged one is skipped.
+CREATE TABLE IF NOT EXISTS roi_scans (
+    session_id   TEXT PRIMARY KEY,
+    file_size    INTEGER NOT NULL DEFAULT 0,
+    scanned_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- WP5: rule firings, so `memguard report` can show which rules actually earn
 -- their keep. Written only when a rule fires (rare), not on every tool call.
 CREATE TABLE IF NOT EXISTS rule_events (

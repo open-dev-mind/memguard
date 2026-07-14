@@ -278,6 +278,29 @@ def bench(path, mode, limit, min_hit_rate, scaffold, do_calibrate) -> None:
 
 
 @cli.command()
+@click.option("--max-files", default=50, help="Newest transcripts to consider.")
+@click.option("--rescan", is_flag=True, help="Forget scan history and mine everything again.")
+def roi(max_files, rescan) -> None:
+    """Mine Claude Code transcripts: which injected memories were actually used."""
+    from memguard import roi as roi_mod  # noqa: PLC0415
+
+    root = db.find_root()
+    if root is None:
+        raise click.ClickException("no .memguard here (run `memguard init`)")
+    conn = db.connect()
+    if rescan:
+        conn.execute("DELETE FROM roi_scans")
+        conn.execute("DELETE FROM recall_roi")
+        conn.commit()
+    tdir = roi_mod.transcript_dir(root)
+    if not tdir.is_dir():
+        raise click.ClickException(f"no Claude Code transcripts at {tdir}")
+    scanned, skipped = roi_mod.scan_project(conn, root, max_files=max_files)
+    click.echo(f"scanned {scanned} transcript(s), {skipped} unchanged")
+    click.echo(roi_mod.format_summary(conn))
+
+
+@cli.command()
 def report() -> None:
     """Usage report: what is stored, what gets recalled, which rules fire."""
     from memguard import report as report_mod  # noqa: PLC0415

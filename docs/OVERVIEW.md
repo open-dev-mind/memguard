@@ -54,7 +54,7 @@ proszenia przez dewelopera.
 
 | Hook | Kiedy | Co robi |
 |---|---|---|
-| `SessionStart` | start sesji / po `/clear` | wstrzykuje blok handoff+pytania + mikro-indeks pamięci (~250 tok.) |
+| `SessionStart` | start sesji / po `/clear` | wstrzykuje blok handoff+pytania + mikro-indeks pamięci (~250 tok.); po drodze przyrostowy skan ROI transkryptów (co wstrzyknięto vs użyto) |
 | `UserPromptSubmit` | każdy prompt | automatyczny recall: wektorowo z progiem pewności (`recall.min_score`, poniżej — cisza), wstrzykuje wskaźniki `-> memory_get(id)` zamiast pełnej treści, dedup per sesja; bez embeddingów spada do lokalnego FTS (**$0**) |
 | `PreToolUse` | przed każdym narzędziem | egzekwuje reguły blokujące (edycje, komendy) |
 | `PostToolUse` | po edycji | uruchamia komendy (np. formatter) |
@@ -202,7 +202,8 @@ w których agent po prostu **milcząco działa bez pamięci**.
 ```
 
 **`memguard report`** — czy pamięć zarabia na utrzymanie: co zapisano (wg typu, wg
-narzędzia), co realnie wraca (recall vs martwe wpisy), które reguły biją.
+narzędzia), co realnie wraca (recall vs martwe wpisy), które reguły biją; z
+danymi ROI także co zostało wstrzyknięte a nigdy nieużyte (`memguard roi`).
 
 **`memguard bench`** — mierzy **jakość recallu**. Sonda YAML seeduje pamięci i zadaje
 pytania z oczekiwanymi trafieniami; bench liczy hit-rate i MRR na jednorazowej bazie

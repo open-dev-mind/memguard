@@ -177,6 +177,44 @@ def test_explicit_vector_mode_prefers_silence_over_fts_fallback(root, conn, cfg,
     assert out == ""
 
 
+def _seed_dead_roi(conn, mid, sessions=3):
+    for i in range(sessions):
+        conn.execute(
+            "INSERT INTO recall_roi (session_id, scope, memory_id, injected, used, tokens) "
+            "VALUES (?, 'project', ?, 1, 0, 20)", (f"dead-{i}", mid))
+    conn.commit()
+
+
+def test_vector_recall_penalizes_zero_roi_memory(root, conn, cfg, monkeypatch):
+    _seed(conn, cfg, "auth uses JWT tokens for everything")
+    _set_vec(conn, 1, [1.0, 0.0])
+    _seed_dead_roi(conn, 1)  # injected 3x, never used
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.5\n")
+    # score 0.52: above min_score, but below min_score + penalty (0.55)
+    monkeypatch.setattr(scopes_mod, "embed_texts",
+                        lambda texts, **kw: [[0.52, 0.8542]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about authentication"})[1]
+    assert out == ""
+    # a strong hit clears the raised bar even for a zero-ROI memory
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about authentication"})[1]
+    assert "JWT" in out
+
+
+def test_roi_penalty_can_be_disabled(root, conn, cfg, monkeypatch):
+    _seed(conn, cfg, "auth uses JWT tokens for everything")
+    _set_vec(conn, 1, [1.0, 0.0])
+    _seed_dead_roi(conn, 1)
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.5\nroi:\n  enabled: false\n")
+    monkeypatch.setattr(scopes_mod, "embed_texts",
+                        lambda texts, **kw: [[0.52, 0.8542]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about authentication"})[1]
+    assert "JWT" in out
+
+
 def test_auto_mode_falls_back_to_fts_on_embed_failure(root, conn, cfg, monkeypatch):
     _seed(conn, cfg, "auth uses JWT tokens, not sessions")
 

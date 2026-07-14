@@ -1,0 +1,278 @@
+"""Recall ROI loop (WP6 stage 2): does an injected memory actually get used?
+
+Every memory system injects blindly; none checks what happened next. Claude
+Code keeps full session transcripts locally (`~/.claude/projects/<munged>/
+*.jsonl`), and hook injections land there as `attachment` entries — so a
+model-free offline pass can attribute each `<memguard-recall>` injection to
+its memory id and look for consumption signals later in the same session:
+
+  used = 2 — the agent called `memory_get` on that id (pointer followed);
+  used = 1 — assistant text overlaps the memory's distinctive tokens;
+  used = 0 — injected, never consumed (the tokens were wasted).
+
+Results are upserted per session into `recall_roi`; `roi_scans` keys files by
+size so unchanged transcripts are skipped and grown ones rescanned. Aggregates
+feed two consumers: `memguard roi` / `memguard report` (visibility) and the
+recall hook (a score penalty for repeatedly-unused memories — the feedback
+that makes automatic recall self-tuning).
+
+Claude Code transcripts only for now; other CLIs keep their own formats.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+from pathlib import Path
+from typing import Callable, Optional
+
+from memguard.tokens import count_tokens
+
+_BLOCK_RE = re.compile(r"<memguard-recall>(.*?)</memguard-recall>", re.S)
+_ITEM_RE = re.compile(r"^- (\[user\] )?#(\d+) ")
+
+# Words too generic to prove the assistant used *this* memory.
+_STOPWORDS = {"memguard", "memory", "project", "session", "should", "always"}
+_MIN_TOKEN_LEN = 6
+_TOKEN_CAP = 12
+_OVERLAP_NEED = 3
+
+Resolver = Callable[[str, int], Optional[str]]
+
+
+def claude_projects_dir() -> Path:
+    """Where Claude Code keeps transcripts; CLAUDE_CONFIG_DIR overrides ~/.claude."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(base).expanduser() if base else Path.home() / ".claude") / "projects"
+
+
+def transcript_dir(root: Path) -> Path:
+    """Claude Code munges the project path into a directory name: every
+    non-alphanumeric character becomes '-' (C:\\Users\\x -> C--Users-x)."""
+    munged = re.sub(r"[^A-Za-z0-9-]", "-", str(root))
+    return claude_projects_dir() / munged
+
+
+# --------------------------------------------------------------------------- #
+# parsing one transcript
+# --------------------------------------------------------------------------- #
+
+def _informative_tokens(content: str) -> list[str]:
+    """Up to _TOKEN_CAP distinctive lowercase tokens of a memory's content."""
+    out: list[str] = []
+    for w in re.findall(rf"[a-zA-Z_][a-zA-Z0-9_.]{{{_MIN_TOKEN_LEN - 1},}}", content.lower()):
+        if w in _STOPWORDS or w in out:
+            continue
+        out.append(w)
+        if len(out) >= _TOKEN_CAP:
+            break
+    return out
+
+
+def _overlaps(content: str, blob: str) -> bool:
+    toks = _informative_tokens(content)
+    if not toks:
+        return False
+    hits = sum(1 for t in toks if t in blob)
+    return hits >= min(_OVERLAP_NEED, len(toks))
+
+
+def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
+    """(scope, memory_id) -> {injected, used, tokens} for one session transcript.
+
+    Injections come from hook `attachment` entries carrying a
+    `<memguard-recall>` block (only 0.3.0+ blocks carry `#id`; older ones are
+    unattributable and skipped). Usage signals come from `assistant` entries.
+    Order inside the session is deliberately ignored: one flat pass, and a
+    memory_get anywhere in the session counts for an injection anywhere.
+    """
+    inj: dict[tuple[str, int], dict] = {}
+    fetched: set[tuple[str, int]] = set()
+    texts: list[str] = []
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        etype = entry.get("type")
+        if etype == "attachment":
+            content = (entry.get("attachment") or {}).get("content") or ""
+            if "<memguard-recall>" not in content:
+                continue
+            for block in _BLOCK_RE.findall(content):
+                for line in block.splitlines():
+                    m = _ITEM_RE.match(line.strip("\r"))
+                    if not m:
+                        continue
+                    key = ("user" if m.group(1) else "project", int(m.group(2)))
+                    rec = inj.setdefault(key, {"injected": 0, "tokens": 0})
+                    rec["injected"] += 1
+                    rec["tokens"] += count_tokens(line)
+        elif etype == "assistant":
+            content = (entry.get("message") or {}).get("content")
+            if isinstance(content, str):
+                texts.append(content)
+                continue
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text":
+                    texts.append(block.get("text") or "")
+                elif (block.get("type") == "tool_use"
+                        and str(block.get("name", "")).endswith("memory_get")):
+                    args = block.get("input") or {}
+                    try:
+                        mid = int(args.get("id"))
+                    except (TypeError, ValueError):
+                        continue
+                    fetched.add((args.get("scope") or "project", mid))
+    blob = " ".join(texts).lower()
+    out: dict[tuple[str, int], dict] = {}
+    for key, rec in inj.items():
+        if key in fetched:
+            used = 2
+        else:
+            content = resolve_content(*key)
+            used = 1 if (content and _overlaps(content, blob)) else 0
+        out[key] = {**rec, "used": used}
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# scanning + storage
+# --------------------------------------------------------------------------- #
+
+def db_resolver(conn: sqlite3.Connection) -> Resolver:
+    """Memory content by (scope, id): project from *conn*, user from ~/.memguard."""
+    cache: dict[tuple[str, int], Optional[str]] = {}
+
+    def resolve(scope: str, mid: int) -> Optional[str]:
+        key = (scope, mid)
+        if key in cache:
+            return cache[key]
+        content = None
+        if scope == "project":
+            row = conn.execute("SELECT content FROM memories WHERE id = ?", (mid,)).fetchone()
+            content = row["content"] if row else None
+        else:
+            from memguard import scopes  # noqa: PLC0415 - avoid import cycle at module load
+            uc = scopes.user_conn()
+            if uc is not None:
+                try:
+                    row = uc.execute("SELECT content FROM memories WHERE id = ?",
+                                     (mid,)).fetchone()
+                    content = row["content"] if row else None
+                finally:
+                    uc.close()
+        cache[key] = content
+        return content
+
+    return resolve
+
+
+def scan_project(conn: sqlite3.Connection, root: Path, *, max_files: int = 20,
+                 resolve_content: Optional[Resolver] = None) -> tuple[int, int]:
+    """Mine the *max_files* most recent transcripts; returns (scanned, skipped).
+
+    Idempotent: a file whose size matches the last scan is skipped; a grown
+    file is reparsed and its session rows replaced wholesale.
+    """
+    tdir = transcript_dir(root)
+    if not tdir.is_dir():
+        return (0, 0)
+    resolve = resolve_content or db_resolver(conn)
+    try:
+        files = sorted(tdir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)[:max_files]
+    except OSError:
+        return (0, 0)
+    scanned = skipped = 0
+    for f in files:
+        sid = f.stem
+        try:
+            size = f.stat().st_size
+        except OSError:
+            continue
+        prev = conn.execute("SELECT file_size FROM roi_scans WHERE session_id = ?",
+                            (sid,)).fetchone()
+        if prev is not None and prev["file_size"] == size:
+            skipped += 1
+            continue
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        results = parse_transcript(lines, resolve)
+        conn.execute("DELETE FROM recall_roi WHERE session_id = ?", (sid,))
+        conn.executemany(
+            "INSERT INTO recall_roi (session_id, scope, memory_id, injected, used, tokens) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [(sid, scope, mid, rec["injected"], rec["used"], rec["tokens"])
+             for (scope, mid), rec in results.items()])
+        conn.execute(
+            "INSERT INTO roi_scans (session_id, file_size) VALUES (?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET file_size = excluded.file_size, "
+            "scanned_at = datetime('now')", (sid, size))
+        conn.commit()
+        scanned += 1
+    return scanned, skipped
+
+
+# --------------------------------------------------------------------------- #
+# aggregates
+# --------------------------------------------------------------------------- #
+
+def zero_roi(conn: sqlite3.Connection, min_injections: int) -> set[tuple[str, int]]:
+    """(scope, id) pairs injected at least *min_injections* times, never used."""
+    return {(r["scope"], r["memory_id"]) for r in conn.execute(
+        "SELECT scope, memory_id FROM recall_roi GROUP BY scope, memory_id "
+        "HAVING SUM(injected) >= ? AND MAX(used) = 0", (min_injections,))}
+
+
+def summary_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT scope, memory_id, COUNT(*) AS sessions, SUM(injected) AS injected, "
+        "SUM(used > 0) AS used_sessions, MAX(used) AS best_signal, "
+        "SUM(tokens) AS tokens, "
+        "SUM(CASE WHEN used = 0 THEN tokens ELSE 0 END) AS wasted "
+        "FROM recall_roi GROUP BY scope, memory_id "
+        "ORDER BY wasted DESC, injected DESC").fetchall()
+
+
+def format_summary(conn: sqlite3.Connection,
+                   resolve_content: Optional[Resolver] = None) -> str:
+    """ASCII-only summary (Windows consoles mangle anything fancier)."""
+    rows = summary_rows(conn)
+    if not rows:
+        return "Recall ROI: no scanned injections yet (run some sessions, then `memguard roi`)."
+    resolve = resolve_content or db_resolver(conn)
+    total_inj = sum(r["injected"] for r in rows)
+    total_tok = sum(r["tokens"] for r in rows)
+    wasted = sum(r["wasted"] for r in rows)
+    used_n = sum(1 for r in rows if r["used_sessions"])
+    lines = [f"Recall ROI: {total_inj} injection(s) of {len(rows)} memorie(s); "
+             f"{used_n}/{len(rows)} ever used; ~{total_tok} tokens injected, "
+             f"~{wasted} wasted"]
+    dead = [r for r in rows if not r["used_sessions"]]
+    if dead:
+        lines.append("  injected but never used:")
+        for r in dead[:5]:
+            tag = "" if r["scope"] == "project" else "[user] "
+            snippet = " ".join((resolve(r["scope"], r["memory_id"]) or "(deleted)").split())[:60]
+            lines.append(f"    {tag}#{r['memory_id']} {r['injected']}x, "
+                         f"~{r['wasted']} tokens: {snippet}")
+    live = [r for r in rows if r["used_sessions"]]
+    if live:
+        lines.append("  used after injection:")
+        for r in sorted(live, key=lambda r: -r["used_sessions"])[:5]:
+            tag = "" if r["scope"] == "project" else "[user] "
+            how = "memory_get" if r["best_signal"] == 2 else "content overlap"
+            lines.append(f"    {tag}#{r['memory_id']} in {r['used_sessions']}/"
+                         f"{r['sessions']} session(s) ({how})")
+    return "\n".join(lines)

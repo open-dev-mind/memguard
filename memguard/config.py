@@ -50,6 +50,15 @@ DEFAULTS: dict[str, Any] = {
         "top": 5,
     },
     "context": {"default_budget": 1500},
+    "roi": {
+        # WP6 stage 2: offline transcript mining — was an injected memory ever
+        # used? Feeds `memguard roi` / `report` and a recall score penalty.
+        "enabled": True,
+        "auto_scan": True,      # incremental scan at session start (fail-open)
+        "max_files": 20,        # newest transcripts considered per scan
+        "penalty": 0.05,        # zero-ROI memories must clear min_score+penalty
+        "min_injections": 3,    # don't judge a memory before this many injections
+    },
     "verify": {
         # Experimental Stop-hook (Claude only): warn when a reply claims a
         # memory/handoff/question action whose tool never ran this turn.

@@ -70,6 +70,15 @@ def _recall_section(conn, label: str = "Recall") -> list[str]:
     return lines
 
 
+def _roi_section(conn) -> list[str]:
+    """Recall ROI from mined transcripts; empty until something was scanned."""
+    from memguard import roi  # noqa: PLC0415 - keep report import-light
+
+    if not _scalar(conn, "SELECT COUNT(*) FROM recall_roi"):
+        return []
+    return roi.format_summary(conn).splitlines()
+
+
 def _rules_section(conn, root: Optional[Path]) -> list[str]:
     loaded = rules_mod.load_rules(root)
     fires = {(r["rule_id"], r["kind"]): r["n"] for r in conn.execute(
@@ -96,7 +105,8 @@ def build_report(conn: sqlite3.Connection, root: Optional[Path],
                  user_conn: Optional[sqlite3.Connection] = None) -> str:
     """Project report; when *user_conn* is given, the ~/.memguard store is
     summarised too (memory + recall; rules stay project-only)."""
-    sections = [_memory_section(conn), _recall_section(conn), _rules_section(conn, root)]
+    sections = [_memory_section(conn), _recall_section(conn), _roi_section(conn),
+                _rules_section(conn, root)]
     if user_conn is not None:
         sections.append(_memory_section(user_conn, "User memory"))
         sections.append(_recall_section(user_conn, "User recall"))

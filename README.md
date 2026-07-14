@@ -196,6 +196,7 @@ memguard show 12                                            # pełna treść wpi
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
+memguard roi                                                # ROI recallu: co wstrzyknięte vs realnie użyte
 memguard bench benchmarks/recall.yaml                       # zmierz jakość recallu (hit-rate, MRR)
 memguard gc --older-than=90d                                # podgląd staroci
 memguard gc --older-than=90d --commit                       # …i kasacja
@@ -236,6 +237,15 @@ więc: (1) w trybie wektorowym wstrzykuje tylko trafienia powyżej
 (id + urywek, np. `-> memory_get(12)`), a pełną treść agent dociąga narzędziem
 `memory_get` tylko gdy jej potrzebuje; (3) w obrębie jednej sesji ten sam wpis
 nie wchodzi drugi raz (dedup po `session_id`).
+
+**Pętla ROI — recall, który sam się stroi.** MemGuard jako jedyny system pamięci
+sprawdza, *co się stało* z wstrzykniętym wpisem: offline'owy, bezmodelowy skan
+transkryptów Claude Code (`~/.claude/projects/…`, przyrostowo na starcie sesji)
+atrybuuje każde wstrzyknięcie i szuka sygnałów użycia — wywołania `memory_get`
+(mocny) albo pokrycia charakterystycznych tokenów w odpowiedziach (słaby).
+Wpis wstrzykiwany wielokrotnie i nigdy nieużyty dostaje karę: musi przebić
+`min_score + roi.penalty`, więc przestaje zaśmiecać kontekst. Podgląd:
+`memguard roi` (co zmarnowane, co pracuje) i sekcja w `memguard report`.
 
 ---
 
@@ -325,6 +335,11 @@ session_start:
   top: 5
 context:
   default_budget: 1500
+roi:
+  enabled: true
+  auto_scan: true       # przyrostowy skan transkryptów na starcie sesji
+  penalty: 0.05         # wpis o zerowym ROI musi przebić min_score+penalty
+  min_injections: 3     # nie oceniaj wpisu przed tyloma wstrzyknięciami
 ```
 
 Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[local-embeddings]"`.
@@ -401,7 +416,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 220 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 238 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -411,6 +426,22 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.3.1 — 2026-07-14
+Pętla ROI (WP6 etap 2): recall, który sam się stroi. Schemat: addytywnie
+(+`recall_roi`, +`roi_scans`), migracja bezobsługowa.
+
+- **Kopalnia transkryptów** (`memguard roi`) — bezmodelowy, offline'owy skan
+  transkryptów Claude Code atrybuuje każde wstrzyknięcie recallu i szuka
+  sygnałów użycia: `memory_get(id)` (mocny) albo pokrycie charakterystycznych
+  tokenów treści w odpowiedziach (słaby). Skan idempotentny po rozmiarze pliku.
+- **Kara za zerowy ROI** — wpis wstrzykiwany ≥ `roi.min_injections` razy i
+  nigdy nieużyty musi przebić `min_score + roi.penalty`, więc przestaje
+  zaśmiecać kontekst.
+- **Auto-skan na starcie sesji** — przyrostowy (16 ms, gdy nic się nie
+  zmieniło), fail-open; wyłączany `roi.auto_scan: false`.
+- **`memguard report`** dostał sekcję Recall ROI (wstrzyknięte vs użyte vs
+  zmarnowane tokeny).
 
 ### 0.3.0 — 2026-07-14
 Cichy recall wektorowy (WP6): automatyczny recall przechodzi z „wstrzykuj co

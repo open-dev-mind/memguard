@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from memguard import db, memory, report, rules, scopes, verify, worklog
+from memguard import db, memory, report, roi, rules, scopes, verify, worklog
 from memguard.config import load_config
 from memguard.tokens import count_tokens
 
@@ -157,12 +157,15 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
     limit = int(rc.get("limit", 3))
     mode = str(rc.get("mode", "auto"))
 
+    min_score = float(rc.get("min_score", 0.35))
     hits: Optional[list[dict]] = None
+    is_vector = False
     if mode in ("auto", "vector"):
         hits = scopes.recall_hits(root, prompt, cfg=cfg, limit=limit,
-                                  min_score=float(rc.get("min_score", 0.35)))
+                                  min_score=min_score)
         if hits is None and mode == "vector":
             return ""  # explicit vector mode: silence beats junk
+        is_vector = hits is not None
     if hits is None:
         hits = scopes.search(root, prompt, mode="fts", limit=limit,
                              cfg=cfg, scope="both", touch=False, match_any=True)
@@ -170,15 +173,26 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
         return ""
 
     session_id = str(payload.get("session_id") or "")
-    dedup_conn = None
-    if session_id and rc.get("dedup", True):
-        try:
-            dedup_conn = _connect(root)
-        except FileNotFoundError:
-            pass
+    dedup = bool(session_id) and rc.get("dedup", True)
+    pconn = None
     try:
-        if dedup_conn is not None:
-            seen = memory.recalled(dedup_conn, session_id)
+        pconn = _connect(root)
+    except FileNotFoundError:
+        pass
+    try:
+        if pconn is not None and is_vector:
+            # ROI feedback: a memory that keeps being injected and never used
+            # must clear a higher bar than a fresh one.
+            rcfg = cfg["roi"]
+            penalty = float(rcfg.get("penalty", 0.05))
+            if rcfg.get("enabled", True) and penalty > 0:
+                dead = roi.zero_roi(pconn, int(rcfg.get("min_injections", 3)))
+                if dead:
+                    hits = [h for h in hits
+                            if (h["scope"], h["id"]) not in dead
+                            or h["score"] >= min_score + penalty]
+        if pconn is not None and dedup:
+            seen = memory.recalled(pconn, session_id)
             hits = [h for h in hits if (h["scope"], h["id"]) not in seen]
         if not hits:
             return ""
@@ -198,14 +212,33 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
             kept.append((h["scope"], h["id"]))
         if not kept:
             return ""
-        if dedup_conn is not None:
-            memory.log_recall(dedup_conn, session_id, kept)
+        if pconn is not None and dedup:
+            memory.log_recall(pconn, session_id, kept)
         scopes.touch_hits(root, kept)
         lines.append("</memguard-recall>")
         return "\n".join(lines)
     finally:
-        if dedup_conn is not None:
-            dedup_conn.close()
+        if pconn is not None:
+            pconn.close()
+
+
+def _roi_autoscan(root: Optional[Path]) -> None:
+    """Incremental transcript mining at session start (WP6 ROI loop). Bounded
+    by roi.max_files and keyed by file size, so a quiet project costs one
+    directory listing; must never slow down or break the session."""
+    if root is None:
+        return
+    try:
+        rcfg = load_config(root)["roi"]
+        if not rcfg.get("enabled", True) or not rcfg.get("auto_scan", True):
+            return
+        conn = _connect(root)
+        try:
+            roi.scan_project(conn, root, max_files=int(rcfg.get("max_files", 20)))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - ROI is best-effort, session start is sacred
+        pass
 
 
 def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
@@ -231,6 +264,7 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
             note = verify.verify_claims(payload, load_config(root))
             return (2, "", f"MemGuard: {note}") if note else (0, "", "")
         if event == "session-start":
+            _roi_autoscan(root)
             parts = [worklog_index(root, payload), session_index(root, payload)]
             return (0, "\n".join(p for p in parts if p), "")
         if event == "user-prompt-submit":
