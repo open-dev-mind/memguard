@@ -176,3 +176,10 @@ def test_recall_log_roundtrip_and_prune(conn):
     memory.log_recall(conn, "s2", [("project", 3)])
     assert memory.recalled(conn, "s1") == set()
     assert memory.recalled(conn, "s2") == {("project", 3)}
+
+
+def test_build_context_query_uses_or_semantics(conn, cfg):
+    # question #2: a natural-language query must not require every word to match
+    _add(conn, "auth uses JWT tokens, not sessions", cfg=cfg)
+    block = memory.build_context(conn, query="how does auth work in this app?", cfg=cfg)
+    assert "JWT" in block

@@ -320,8 +320,11 @@ def build_context(
 ) -> str:
     """Token-budgeted context block; "" when there is nothing to say."""
     if query:
+        # a context query is free-form ("how does auth work"), not hand-picked
+        # keywords — AND semantics would demand every word matches and return
+        # nothing (question #2); OR + BM25 ranking behaves like recall does
         rows = search(conn, query, mode="hybrid", limit=25, project=project,
-                      cfg=cfg, touch_hits=True)
+                      cfg=cfg, touch_hits=True, match_any=True)
     else:
         sql = f"SELECT * FROM memories WHERE {_ACTIVE}"
         params: list[object] = []
