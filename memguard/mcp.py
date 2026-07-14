@@ -99,6 +99,26 @@ TOOLS = [
         },
     },
     {
+        "name": "memory_get",
+        "description": (
+            "Fetch one memory's full text and metadata by id. Use it when automatic "
+            "recall shows a truncated pointer like '-> memory_get(12)', or when you "
+            "need the exact wording of a memory found earlier."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer", "description": "The memory id (e.g. from #12)."},
+                "scope": {
+                    "type": "string", "enum": ["project", "user"], "default": "project",
+                    "description": "Which store the id lives in (ids are per-store).",
+                },
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+            "required": ["id"],
+        },
+    },
+    {
         "name": "memory_supersede",
         "description": (
             "Mark that memory #new_id replaces #old_id, so the outdated one drops out of "
@@ -319,6 +339,31 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
             hint = (f" Note: {int(score * 100)}% similar to #{row['id']}; if this replaces it, "
                     f"call memory_supersede(new_id={rowid}, old_id={row['id']}, scope={scope}).")
         return _text_result(f"Saved memory #{rowid}{where}{note}.{suffix}{hint}")
+    if name == "memory_get":
+        scope = args.get("scope", "project")
+        target, close = (scopes.user_conn(), True) if scope == "user" else (conn, False)
+        if target is None:
+            return _text_result("No user memory store yet.", is_error=True)
+        try:
+            row = memory.get_memory(target, int(args["id"]))
+            if row is None:
+                return _text_result(f"No memory #{args['id']} in the {scope} store.",
+                                    is_error=True)
+            memory.touch(target, [row["id"]])
+            newer = memory.superseded_by(target, row["id"])
+        finally:
+            if close:
+                target.close()
+        parts = [f"#{row['id']} [{row['type']}] (added {row['created_at']}"
+                 + (f", by {row['source_tool']}" if row["source_tool"] else "") + ")"]
+        if newer is not None:
+            parts.append(f"SUPERSEDED by #{newer} — fetch that one; this is history.")
+        parts.append(row["content"])
+        if row["tags"]:
+            parts.append(f"tags: {row['tags']}")
+        if row["anchor"]:
+            parts.append(f"anchor: {row['anchor']}")
+        return _text_result("\n".join(parts))
     if name == "memory_supersede":
         scope = args.get("scope", "project")
         target, close = (scopes.user_conn(), True) if scope == "user" else (conn, False)

@@ -74,6 +74,19 @@ CREATE TABLE IF NOT EXISTS open_questions (
     closed_at    TEXT
 );
 
+-- WP6: what automatic recall already injected into a session. Injected blocks
+-- stay in the conversation (resent with every later prompt), so re-injecting
+-- the same memory in the same session is pure token waste — this table lets
+-- the recall hook skip it. Lives in the project DB only; user-store hits are
+-- keyed here too via the scope column.
+CREATE TABLE IF NOT EXISTS recall_log (
+    session_id   TEXT NOT NULL,
+    scope        TEXT NOT NULL DEFAULT 'project',
+    memory_id    INTEGER NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (session_id, scope, memory_id)
+);
+
 -- WP5: rule firings, so `memguard report` can show which rules actually earn
 -- their keep. Written only when a rule fires (rare), not on every tool call.
 CREATE TABLE IF NOT EXISTS rule_events (

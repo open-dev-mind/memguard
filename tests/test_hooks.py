@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
-from memguard import memory, rules
+from memguard import db, memory, rules
+from memguard import scopes as scopes_mod
+from memguard.embed import EmbedError
 from memguard.hooks import handle_hook
 
 
 def _seed(conn, cfg, *facts):
     for f in facts:
         memory.add_memory(conn, f, "decision", cfg=cfg, embed=False)
+
+
+def _set_vec(conn, mid, vec):
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (db.vec_to_blob(vec), mid))
+    conn.commit()
+
+
+def _write_cfg(root, text):
+    (root / db.DIR_NAME / "config.yaml").write_text(text, encoding="utf-8")
 
 
 def test_pre_tool_use_allows_by_default(root):
@@ -87,12 +99,94 @@ def test_recall_skips_short_prompts_and_commands(root, conn, cfg):
                        {"cwd": str(root), "prompt": "/clear the auth session now"})[1] == ""
 
 
-def test_recall_respects_token_budget(root, conn, cfg):
+def test_recall_pointer_style_shrinks_oversized_memory(root, conn, cfg):
+    from memguard.tokens import count_tokens
+    long = "budget test " + "x" * 4000
+    _seed(conn, cfg, long)
+    code, out, _err = handle_hook(
+        "user-prompt-submit", {"cwd": str(root), "prompt": "budget test please"})
+    assert code == 0 and "-> memory_get(1)" in out
+    assert count_tokens(out) < 120  # a pointer, not the 4000-char dump
+
+
+def test_recall_full_style_respects_token_budget(root, conn, cfg):
+    _write_cfg(root, "recall:\n  style: full\n")
     long = "budget test " + "x" * 4000
     _seed(conn, cfg, long)
     code, out, _err = handle_hook(
         "user-prompt-submit", {"cwd": str(root), "prompt": "budget test please"})
     assert code == 0 and out == ""  # single oversized memory cannot fit -> silence
+
+
+def test_recall_pointer_style_keeps_short_memory_inline(root, conn, cfg):
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "how does auth work here?"})[1]
+    assert "JWT tokens, not sessions" in out and "memory_get(" not in out
+
+
+def test_recall_dedup_skips_already_injected_this_session(root, conn, cfg):
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+    payload = {"cwd": str(root), "prompt": "how does auth work here?", "session_id": "s1"}
+    assert "JWT" in handle_hook("user-prompt-submit", payload)[1]
+    assert handle_hook("user-prompt-submit", payload)[1] == ""  # same session: silence
+    other = dict(payload, session_id="s2")
+    assert "JWT" in handle_hook("user-prompt-submit", other)[1]  # new session: injected
+
+
+def test_recall_no_session_id_no_dedup(root, conn, cfg):
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+    payload = {"cwd": str(root), "prompt": "how does auth work here?"}
+    assert "JWT" in handle_hook("user-prompt-submit", payload)[1]
+    assert "JWT" in handle_hook("user-prompt-submit", payload)[1]
+
+
+def test_vector_recall_injects_only_above_threshold(root, conn, cfg, monkeypatch):
+    _seed(conn, cfg, "auth uses JWT tokens for everything",
+          "frontend styling uses tailwind")
+    _set_vec(conn, 1, [1.0, 0.0])
+    _set_vec(conn, 2, [0.0, 1.0])
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.5\n")
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about authentication"})[1]
+    assert "JWT" in out and "tailwind" not in out
+
+
+def test_vector_recall_silent_below_threshold(root, conn, cfg, monkeypatch):
+    _seed(conn, cfg, "auth uses JWT tokens for everything")
+    _set_vec(conn, 1, [1.0, 0.0])
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.9\n")
+    monkeypatch.setattr(scopes_mod, "embed_texts",
+                        lambda texts, **kw: [[0.7071, 0.7071]])  # cosine ~0.71 < 0.9
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about authentication"})[1]
+    assert out == ""
+
+
+def test_explicit_vector_mode_prefers_silence_over_fts_fallback(root, conn, cfg, monkeypatch):
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+    _write_cfg(root, "recall:\n  mode: vector\n")
+
+    def _boom(texts, **kw):
+        raise EmbedError("api down")
+
+    monkeypatch.setattr(scopes_mod, "embed_texts", _boom)
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "how does auth work here?"})[1]
+    assert out == ""
+
+
+def test_auto_mode_falls_back_to_fts_on_embed_failure(root, conn, cfg, monkeypatch):
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+
+    def _boom(texts, **kw):
+        raise EmbedError("api down")
+
+    monkeypatch.setattr(scopes_mod, "embed_texts", _boom)
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "how does auth work here?"})[1]
+    assert "JWT" in out
 
 
 def test_unknown_event_fails_open(root):

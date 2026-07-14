@@ -29,8 +29,8 @@ def test_initialized_notification_no_reply(conn):
 def test_tools_list(conn):
     resp = _call(conn, "tools/list")
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert names == {"memory_search", "memory_add", "memory_context", "memory_supersede",
-                     "handoff_get", "handoff_set",
+    assert names == {"memory_search", "memory_add", "memory_get", "memory_context",
+                     "memory_supersede", "handoff_get", "handoff_set",
                      "questions_list", "question_add", "question_close"}
     for t in resp["result"]["tools"]:
         assert t["inputSchema"]["type"] == "object"
@@ -128,3 +128,35 @@ def test_tools_expose_project_dir_param(conn):
     resp = _call(conn, "tools/list")
     for t in resp["result"]["tools"]:
         assert "project_dir" in t["inputSchema"]["properties"]
+
+
+def test_memory_get_returns_full_text_and_touches(root, conn):
+    long = "the full decision text " + "detail " * 60
+    _call(conn, "tools/call", {"name": "memory_add", "arguments": {"content": long}})
+    resp = _call(conn, "tools/call", {"name": "memory_get", "arguments": {"id": 1}})
+    text = resp["result"]["content"][0]["text"]
+    assert resp["result"]["isError"] is False
+    assert long.strip() in text and "#1" in text
+    assert conn.execute("SELECT access_count FROM memories WHERE id = 1"
+                        ).fetchone()["access_count"] == 1
+
+
+def test_memory_get_missing_id_is_error(root, conn):
+    resp = _call(conn, "tools/call", {"name": "memory_get", "arguments": {"id": 42}})
+    assert resp["result"]["isError"] is True
+    assert "No memory #42" in resp["result"]["content"][0]["text"]
+
+
+def test_memory_get_flags_superseded(root, conn):
+    _call(conn, "tools/call", {"name": "memory_add", "arguments": {"content": "old rule"}})
+    _call(conn, "tools/call", {"name": "memory_add",
+                               "arguments": {"content": "new rule", "supersedes": 1}})
+    resp = _call(conn, "tools/call", {"name": "memory_get", "arguments": {"id": 1}})
+    assert "SUPERSEDED by #2" in resp["result"]["content"][0]["text"]
+
+
+def test_memory_get_user_scope_without_store_is_error(root, conn):
+    resp = _call(conn, "tools/call",
+                 {"name": "memory_get", "arguments": {"id": 1, "scope": "user"}})
+    assert resp["result"]["isError"] is True
+    assert "No user memory store" in resp["result"]["content"][0]["text"]

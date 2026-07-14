@@ -152,3 +152,27 @@ def test_gc_spares_recently_accessed(conn, cfg):
                  "access_count = 5, accessed_at = datetime('now') WHERE id = ?", (rid,))
     conn.commit()
     assert memory.gc_candidates(conn, 90) == []
+
+
+def test_get_memory_and_superseded_by(conn, cfg):
+    a, _ = _add(conn, "old auth decision", cfg=cfg)
+    b, _ = _add(conn, "new auth decision", cfg=cfg, supersedes=a)
+    assert memory.get_memory(conn, a)["content"] == "old auth decision"
+    assert memory.get_memory(conn, 999) is None
+    assert memory.superseded_by(conn, a) == b
+    assert memory.superseded_by(conn, b) is None
+
+
+def test_recall_log_roundtrip_and_prune(conn):
+    assert memory.recalled(conn, "s1") == set()
+    memory.log_recall(conn, "s1", [("project", 1), ("user", 2)])
+    memory.log_recall(conn, "s1", [("project", 1)])  # idempotent re-log
+    assert memory.recalled(conn, "s1") == {("project", 1), ("user", 2)}
+    assert memory.recalled(conn, "s2") == set()
+    assert memory.recalled(conn, "") == set()
+    # entries from long-gone sessions are pruned on the next write
+    conn.execute("UPDATE recall_log SET created_at = datetime('now', '-30 days')")
+    conn.commit()
+    memory.log_recall(conn, "s2", [("project", 3)])
+    assert memory.recalled(conn, "s1") == set()
+    assert memory.recalled(conn, "s2") == {("project", 3)}

@@ -193,7 +193,8 @@ def _fts_rows(conn, query, *, limit, project, mtype, match_any=False) -> list[sq
         return []
 
 
-def _vec_rows(conn, qvec, *, limit, project, mtype) -> list[sqlite3.Row]:
+def vec_scored(conn, qvec, *, project=None, mtype=None) -> list[tuple[sqlite3.Row, float]]:
+    """All embedded active memories with their cosine score, best first."""
     sql = f"SELECT * FROM memories WHERE embedding IS NOT NULL AND {_ACTIVE}"
     params: list[object] = []
     if project:
@@ -205,7 +206,12 @@ def _vec_rows(conn, qvec, *, limit, project, mtype) -> list[sqlite3.Row]:
     scored = [(row, cosine(qvec, blob_to_vec(row["embedding"])))
               for row in conn.execute(sql, params).fetchall()]
     scored.sort(key=lambda rs: rs[1], reverse=True)
-    return [row for row, _score in scored[:limit]]
+    return scored
+
+
+def _vec_rows(conn, qvec, *, limit, project, mtype) -> list[sqlite3.Row]:
+    return [row for row, _score in
+            vec_scored(conn, qvec, project=project, mtype=mtype)[:limit]]
 
 
 def _rrf(rankings: list[list[int]], k: int = _RRF_K) -> list[int]:
@@ -258,6 +264,45 @@ def search(
     if touch_hits:
         touch(conn, ids)
     return [rows_by_id[i] for i in ids]
+
+
+# --------------------------------------------------------------------------- #
+# single memory / per-session recall dedup
+# --------------------------------------------------------------------------- #
+
+def get_memory(conn: sqlite3.Connection, mid: int) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM memories WHERE id = ?", (mid,)).fetchone()
+
+
+def superseded_by(conn: sqlite3.Connection, mid: int) -> Optional[int]:
+    """Id of the memory that replaced #mid, or None if #mid is still active."""
+    row = conn.execute(
+        "SELECT id FROM memories WHERE supersedes_id = ?", (mid,)).fetchone()
+    return int(row["id"]) if row else None
+
+
+_RECALL_LOG_KEEP_DAYS = 14  # sessions never last this long; prune on write
+
+
+def recalled(conn: sqlite3.Connection, session_id: str) -> set[tuple[str, int]]:
+    """(scope, memory_id) pairs already injected into *session_id* by recall."""
+    if not session_id:
+        return set()
+    return {(r["scope"], r["memory_id"]) for r in conn.execute(
+        "SELECT scope, memory_id FROM recall_log WHERE session_id = ?", (session_id,))}
+
+
+def log_recall(conn: sqlite3.Connection, session_id: str,
+               items: list[tuple[str, int]]) -> None:
+    """Record injected (scope, memory_id) pairs; prunes entries from old sessions."""
+    if not session_id or not items:
+        return
+    conn.executemany(
+        "INSERT OR IGNORE INTO recall_log (session_id, scope, memory_id) VALUES (?, ?, ?)",
+        [(session_id, scope, mid) for scope, mid in items])
+    conn.execute("DELETE FROM recall_log WHERE created_at < datetime('now', ?)",
+                 (f"-{_RECALL_LOG_KEEP_DAYS} days",))
+    conn.commit()
 
 
 # --------------------------------------------------------------------------- #

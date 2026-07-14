@@ -31,8 +31,12 @@ embedding:
   provider: auto        # auto | nvidia | local | none  (auto = nvidia if key set)
   model: nvidia/nv-embedqa-e5-v5
   dim: 1024
-recall:                 # automatic per-prompt memory injection (local, $0)
+recall:                 # automatic per-prompt memory injection
   enabled: true
+  mode: auto            # auto = vector recall when embeddings work, else local FTS
+  min_score: 0.35       # vector gate: below this -> silence (tune: bench --calibrate)
+  style: pointer        # pointer = id + snippet, agent pulls full text via memory_get
+  dedup: true           # never inject the same memory twice into one session
   budget_tokens: 500
   limit: 3
 session_start:          # micro-index at session start (instead of a context dump)

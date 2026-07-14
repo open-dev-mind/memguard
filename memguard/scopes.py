@@ -18,6 +18,7 @@ from typing import Optional
 
 from memguard import db
 from memguard import memory as mem
+from memguard.embed import EmbedError, embed_texts
 
 SCOPES = ("project", "user", "both")
 
@@ -77,6 +78,63 @@ def search(root: Optional[Path], query: str, *, mode: str = "hybrid", limit: int
         finally:
             conn.close()
     return out
+
+
+def recall_hits(root: Optional[Path], prompt: str, *, cfg: dict, limit: int,
+                min_score: float, scope: str = "both") -> Optional[list[dict]]:
+    """Vector-only recall for the prompt hook: one embedding call, both stores.
+
+    Returns hits (dicts with 'scope' + 'score', best first) already filtered by
+    *min_score* — the precision gate that keeps automatic recall silent instead
+    of injecting weak matches. None means vectors are unavailable right now
+    (no provider / API failure); the caller decides whether to fall back.
+
+    Deliberately does NOT touch access stats: the hook may still drop hits
+    (session dedup, token budget) and only what is actually injected counts.
+    """
+    try:
+        vecs = embed_texts([prompt], input_type="query", cfg=cfg)
+    except EmbedError:
+        return None
+    if not vecs:  # provider resolved to none
+        return None
+    qvec = vecs[0]
+    out: list[dict] = []
+    any_embedded = False
+    for name, conn in _read_conns(root, scope):
+        try:
+            scored = mem.vec_scored(conn, qvec)
+            any_embedded = any_embedded or bool(scored)
+            for row, score in scored:
+                if score < min_score:
+                    break  # scored lists are sorted best-first
+                d = dict(row)
+                d["scope"] = name
+                d["score"] = score
+                out.append(d)
+        finally:
+            conn.close()
+    if not any_embedded:
+        # stores hold no vectors at all (added keyless / before reembed) —
+        # that is "vectors unavailable", not "no relevant memory": let the
+        # caller fall back instead of going silent.
+        return None
+    out.sort(key=lambda d: d["score"], reverse=True)
+    return out[:limit]
+
+
+def touch_hits(root: Optional[Path], items: list[tuple[str, int]]) -> None:
+    """Bump access stats for (scope, id) pairs — used after the hook decides
+    what actually got injected."""
+    by_scope: dict[str, list[int]] = {}
+    for scope, mid in items:
+        by_scope.setdefault(scope, []).append(mid)
+    for name, conn in _read_conns(root, "both"):
+        try:
+            if by_scope.get(name):
+                mem.touch(conn, by_scope[name])
+        finally:
+            conn.close()
 
 
 def build_context(root: Optional[Path], *, budget: int = 1500, query: Optional[str] = None,

@@ -104,3 +104,43 @@ def test_cli_scaffold_refuses_overwrite(tmp_path):
     spec.write_text("existing", encoding="utf-8")
     r = CliRunner(mix_stderr=False).invoke(cli, ["bench", str(spec), "--scaffold"])
     assert r.exit_code != 0 and "already exists" in r.stderr
+
+
+# --- calibration ------------------------------------------------------------ #
+
+def _fake_embed(texts, *, input_type, cfg):
+    # passage: one axis per memory; query: aligned with the first memory
+    if input_type == "passage":
+        return [[1.0, 0.0], [0.0, 1.0]][: len(texts)]
+    return [[1.0, 0.0] for _ in texts]
+
+
+def test_calibrate_separates_expected_from_distractors(monkeypatch):
+    monkeypatch.setattr(bench, "embed_texts", _fake_embed)
+    spec = {
+        "name": "c",
+        "memories": [{"id": "a", "content": "fact a"}, {"id": "b", "content": "fact b"}],
+        "probes": [{"query": "about a", "expect": ["a"]}],
+    }
+    calib = bench.calibrate([spec], cfg=_CFG)
+    assert calib.positives == pytest.approx([1.0])
+    assert calib.negatives == pytest.approx([0.0])
+    assert calib.suggestion == pytest.approx(1.0)
+    text = bench.format_calibration(calib)
+    assert "suggested recall.min_score: 1.00" in text
+    assert "keeps 100%" in text
+
+
+def test_calibrate_without_provider_raises(monkeypatch):
+    monkeypatch.setattr(bench, "embed_texts", lambda texts, **kw: None)
+    with pytest.raises(bench.EmbedError):
+        bench.calibrate([_SPEC], cfg=_CFG)
+
+
+def test_cli_calibrate_requires_provider(root, tmp_path):
+    spec = tmp_path / "c.yaml"
+    spec.write_text(
+        "name: t\nmemories:\n  - id: jwt\n    content: auth uses jwt tokens\n"
+        "probes:\n  - query: auth tokens\n    expect: [jwt]\n", encoding="utf-8")
+    r = CliRunner(mix_stderr=False).invoke(cli, ["bench", str(spec), "--calibrate"])
+    assert r.exit_code != 0 and "embedding provider" in r.stderr

@@ -55,7 +55,7 @@ proszenia przez dewelopera.
 | Hook | Kiedy | Co robi |
 |---|---|---|
 | `SessionStart` | start sesji / po `/clear` | wstrzykuje blok handoff+pytania + mikro-indeks pamięci (~250 tok.) |
-| `UserPromptSubmit` | każdy prompt | automatyczny recall: prompt = zapytanie FTS, lokalnie, **$0** |
+| `UserPromptSubmit` | każdy prompt | automatyczny recall: wektorowo z progiem pewności (`recall.min_score`, poniżej — cisza), wstrzykuje wskaźniki `-> memory_get(id)` zamiast pełnej treści, dedup per sesja; bez embeddingów spada do lokalnego FTS (**$0**) |
 | `PreToolUse` | przed każdym narzędziem | egzekwuje reguły blokujące (edycje, komendy) |
 | `PostToolUse` | po edycji | uruchamia komendy (np. formatter) |
 | `Stop` | gdy agent chce skończyć | `require_before_stop` + eksperymentalna weryfikacja deklaracji |

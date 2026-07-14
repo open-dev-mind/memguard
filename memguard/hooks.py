@@ -114,11 +114,38 @@ def worklog_index(root: Optional[Path], payload: dict) -> str:
         conn.close()
 
 
+# Pointer style: a memory short enough to inject whole costs less than a
+# pointer + a memory_get round-trip; longer ones get a snippet + fetch hint.
+_INLINE_MAX_CHARS = 160
+_SNIPPET_CHARS = 100
+
+
+def _recall_line(row: dict, style: str) -> str:
+    tag = "" if row["scope"] == "project" else "[user] "
+    content = " ".join(row["content"].split())
+    head = f"- {tag}#{row['id']} [{row['type']}] "
+    if style != "pointer" or len(content) <= _INLINE_MAX_CHARS:
+        return head + content
+    hint = (f"memory_get({row['id']})" if row["scope"] == "project"
+            else f"memory_get({row['id']}, scope='user')")
+    return head + content[:_SNIPPET_CHARS].rstrip() + f"... -> {hint}"
+
+
 def recall_block(root: Optional[Path], payload: dict) -> str:
     """Automatic per-prompt recall: the user's prompt is the search query.
 
-    Local FTS only — zero model calls, zero cost, silent on no hits. This is
-    how memory reaches the agent without the developer asking for it.
+    Everything injected here stays in the conversation and is resent with
+    every later prompt, so the design goal is precision, not coverage:
+
+      * vector mode (default when an embedding provider is configured) only
+        injects hits above `recall.min_score` — weak matches mean silence;
+      * pointer style injects id + snippet, the agent pulls full text on
+        demand via the `memory_get` MCP tool;
+      * session dedup never injects the same memory twice into one session.
+
+    Without embeddings this degrades to the local FTS recall (mode: auto),
+    still model-free and offline. Explicit `mode: vector` prefers silence
+    over an FTS fallback when the embedding call fails.
     """
     cfg = load_config(root)
     rc = cfg["recall"]
@@ -127,27 +154,58 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
     prompt = (payload.get("prompt") or "").strip()
     if len(prompt) < int(rc.get("min_prompt_chars", 12)) or prompt.startswith("/"):
         return ""
-    rows = scopes.search(root, prompt, mode="fts", limit=int(rc.get("limit", 3)),
-                         cfg=cfg, scope="both", touch=True, match_any=True)
-    if not rows:
+    limit = int(rc.get("limit", 3))
+    mode = str(rc.get("mode", "auto"))
+
+    hits: Optional[list[dict]] = None
+    if mode in ("auto", "vector"):
+        hits = scopes.recall_hits(root, prompt, cfg=cfg, limit=limit,
+                                  min_score=float(rc.get("min_score", 0.35)))
+        if hits is None and mode == "vector":
+            return ""  # explicit vector mode: silence beats junk
+    if hits is None:
+        hits = scopes.search(root, prompt, mode="fts", limit=limit,
+                             cfg=cfg, scope="both", touch=False, match_any=True)
+    if not hits:
         return ""
-    budget = int(rc.get("budget_tokens", 500))
-    lines = ["<memguard-recall>Possibly relevant memory (project + your ~/.memguard):"]
-    used = count_tokens(lines[0])
-    kept = 0
-    for r in rows:
-        tag = "" if r["scope"] == "project" else "[user] "
-        line = f"- {tag}[{r['type']}] " + " ".join(r["content"].split())
-        t = count_tokens(line)
-        if used + t > budget:
-            break
-        lines.append(line)
-        used += t
-        kept += 1
-    if not kept:
-        return ""
-    lines.append("</memguard-recall>")
-    return "\n".join(lines)
+
+    session_id = str(payload.get("session_id") or "")
+    dedup_conn = None
+    if session_id and rc.get("dedup", True):
+        try:
+            dedup_conn = _connect(root)
+        except FileNotFoundError:
+            pass
+    try:
+        if dedup_conn is not None:
+            seen = memory.recalled(dedup_conn, session_id)
+            hits = [h for h in hits if (h["scope"], h["id"]) not in seen]
+        if not hits:
+            return ""
+
+        budget = int(rc.get("budget_tokens", 500))
+        style = str(rc.get("style", "pointer"))
+        lines = ["<memguard-recall>Possibly relevant memory (project + your ~/.memguard):"]
+        used = count_tokens(lines[0])
+        kept: list[tuple[str, int]] = []
+        for h in hits:
+            line = _recall_line(h, style)
+            t = count_tokens(line)
+            if used + t > budget:
+                break
+            lines.append(line)
+            used += t
+            kept.append((h["scope"], h["id"]))
+        if not kept:
+            return ""
+        if dedup_conn is not None:
+            memory.log_recall(dedup_conn, session_id, kept)
+        scopes.touch_hits(root, kept)
+        lines.append("</memguard-recall>")
+        return "\n".join(lines)
+    finally:
+        if dedup_conn is not None:
+            dedup_conn.close()
 
 
 def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:

@@ -192,6 +192,7 @@ memguard add "Zawsze ruff przed commitem" --scope=user      # pamięć osobista 
 memguard add --from-file PLAN.md --type=decision            # zrzut planu przed /clear
 memguard search "auth" --mode=hybrid                        # co pamiętamy o auth? (projekt + user)
 memguard search "auth" --scope=project                      # tylko pamięć tego repo
+memguard show 12                                            # pełna treść wpisu #12 (--scope=user dla ~/.memguard)
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
@@ -216,15 +217,25 @@ jednorazowej bazie, więc nie rusza pamięci projektu ani użytkownika. Sonda to
 plik YAML (albo folder plików); `memguard bench nowa.yaml --scaffold` tworzy
 szablon, a `--min-hit-rate 0.8` bramkuje wynik w CI. Przykład: `benchmarks/recall.yaml`.
 Bez klucza działa tryb `fts` (leksykalny); z kluczem `--mode hybrid` mierzy
-recall semantyczny.
+recall semantyczny. `--calibrate` (wymaga klucza) mierzy rozkład score'ów
+trafień vs dystraktorów na sondzie i sugeruje wartość `recall.min_score`
+dla progu automatycznego recallu.
 
 **Jak pamięć trafia do agenta (i ile kosztuje):**
 
 | Kanał | Kiedy | Koszt |
 |---|---|---|
 | Mikro-indeks (`SessionStart`) | start sesji / po `/clear` | ~250 tokenów |
-| Auto-recall (`UserPromptSubmit`) | każdy prompt; lokalny FTS, bez modelu | ≤500 tokenów, $0, cisza gdy brak trafień |
-| Na żądanie (MCP `memory_search`/`memory_context`) | gdy agent potrzebuje | tyle, ile pobierze |
+| Auto-recall (`UserPromptSubmit`) | każdy prompt; wektorowo z progiem pewności (z kluczem) albo lokalny FTS | zwykle cisza; trafienie = wskaźnik ~15 tokenów |
+| Na żądanie (MCP `memory_search`/`memory_get`/`memory_context`) | gdy agent potrzebuje | tyle, ile pobierze |
+
+Auto-recall jest projektowany pod **precyzję, nie pokrycie** — wszystko, co
+wstrzyknie, zostaje w rozmowie i jest odsyłane z każdym kolejnym promptem sesji,
+więc: (1) w trybie wektorowym wstrzykuje tylko trafienia powyżej
+`recall.min_score`, inaczej milczy; (2) domyślnie wstrzykuje **wskaźnik**
+(id + urywek, np. `-> memory_get(12)`), a pełną treść agent dociąga narzędziem
+`memory_get` tylko gdy jej potrzebuje; (3) w obrębie jednej sesji ten sam wpis
+nie wchodzi drugi raz (dedup po `session_id`).
 
 ---
 
@@ -302,6 +313,10 @@ embedding:
   dim: 1024
 recall:
   enabled: true
+  mode: auto            # auto = wektorowo gdy działa embedding, inaczej FTS; vector | fts
+  min_score: 0.35       # próg pewności (cosine); poniżej — cisza. Kalibracja: bench --calibrate
+  style: pointer        # pointer = id + urywek (agent dociąga memory_get) | full
+  dedup: true           # ten sam wpis nie wchodzi 2x do jednej sesji
   budget_tokens: 500    # górny limit doklejki per prompt
   limit: 3              # max trafień
 session_start:
@@ -386,7 +401,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 194 testy, w pełni offline, bez kluczy
+python -m pytest -q     # 220 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -396,6 +411,26 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.3.0 — 2026-07-14
+Cichy recall wektorowy (WP6): automatyczny recall przechodzi z „wstrzykuj co
+znajdziesz" na „wstrzykuj tylko, gdy jesteś pewien" — wszystko, co wchodzi do
+rozmowy, jest odsyłane z każdym kolejnym promptem, więc precyzja bezpośrednio
+przekłada się na tokeny. Schemat: addytywnie (+`recall_log`), migracja
+bezobsługowa.
+
+- **Recall wektorowy z progiem pewności** — z działającym embeddingiem hook
+  `UserPromptSubmit` liczy podobieństwo promptu do pamięci i wstrzykuje wyłącznie
+  trafienia ≥ `recall.min_score` (default 0.35, skalibrowany dla
+  nv-embedqa-e5-v5); poniżej progu — cisza. Bez klucza/offline — dotychczasowy
+  FTS. `mode: vector` wymusza ciszę zamiast fallbacku.
+- **Wskaźniki zamiast pełnej treści** (`recall.style: pointer`) — długie wpisy
+  wchodzą jako `#id [typ] urywek… -> memory_get(id)` (~15 tokenów); pełną treść
+  agent dociąga nowym narzędziem MCP **`memory_get`** (CLI: **`memguard show`**).
+- **Dedup sesyjny** (`recall.dedup`) — ten sam wpis nie wchodzi drugi raz do tej
+  samej sesji (tabela `recall_log`, klucz `session_id` z payloadu hooka).
+- **`memguard bench --calibrate`** — mierzy rozkład score'ów trafień vs
+  dystraktorów na sondzie i sugeruje `recall.min_score` dla Twojego projektu.
 
 ### 0.2.1 — 2026-07-09
 Poprawki z audytu 0.2.0 (bez zmian API ani schematu):

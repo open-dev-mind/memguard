@@ -78,3 +78,13 @@ def test_rules_show_and_check(root):
     r = _invoke(["rules", "show"])
     assert "protect-secrets" in r.output
     assert _invoke(["rules", "check"]).exit_code == 0
+
+
+def test_show_command(root):
+    _invoke(["add", "database is sqlite with WAL", "--no-embed", "--tags", "db,storage"])
+    r = _invoke(["show", "1"])
+    assert r.exit_code == 0
+    assert "#1" in r.output and "database is sqlite with WAL" in r.output
+    assert "tags:" in r.output
+    missing = CliRunner().invoke(cli, ["show", "9"])
+    assert missing.exit_code != 0

@@ -172,6 +172,37 @@ def search(query, mode, limit, mtype, project, scope) -> None:
 
 
 @cli.command()
+@click.argument("mid", type=int)
+@click.option("--scope", type=click.Choice(["project", "user"]), default="project",
+              help="Which store the id lives in (ids are per-store).")
+def show(mid, scope) -> None:
+    """Show one memory's full text and metadata by id."""
+    from memguard import scopes  # noqa: PLC0415
+
+    if scope == "user":
+        conn = scopes.user_conn()
+        if conn is None:
+            raise click.ClickException("no user store yet (~/.memguard)")
+    else:
+        conn = db.connect()
+    row = mem.get_memory(conn, mid)
+    if row is None:
+        raise click.ClickException(f"no memory #{mid} in the {scope} store")
+    newer = mem.superseded_by(conn, mid)
+    meta = f"added {row['created_at']}"
+    if row["source_tool"]:
+        meta += f", by {row['source_tool']}"
+    click.echo(f"#{row['id']} [{row['type']}] ({meta})")
+    if newer is not None:
+        click.echo(f"SUPERSEDED by #{newer}")
+    click.echo(row["content"])
+    if row["tags"]:
+        click.echo(f"tags: {row['tags']}")
+    if row["anchor"]:
+        click.echo(f"anchor: {row['anchor']}")
+
+
+@cli.command()
 @click.option("--budget", default=None, type=int, help="Token budget (default from config).")
 @click.option("--query", default=None, help="Focus the block on a topic.")
 @click.option("--project", default=None)
@@ -206,9 +237,13 @@ def stats() -> None:
 @click.option("--min-hit-rate", type=float, default=None,
               help="Exit non-zero if the overall hit-rate is below this (0-1); for CI.")
 @click.option("--scaffold", is_flag=True, help="Write a sample probe file to PATH and exit.")
-def bench(path, mode, limit, min_hit_rate, scaffold) -> None:
+@click.option("--calibrate", "do_calibrate", is_flag=True,
+              help="Measure expected-vs-distractor vector scores and suggest "
+                   "recall.min_score (needs an embedding provider).")
+def bench(path, mode, limit, min_hit_rate, scaffold, do_calibrate) -> None:
     """Score recall quality on a probe file/folder (seeds a throwaway store)."""
     from memguard import bench as bench_mod  # noqa: PLC0415
+    from memguard.embed import EmbedError, resolve_provider  # noqa: PLC0415
 
     p = Path(path)
     if scaffold:
@@ -223,6 +258,18 @@ def bench(path, mode, limit, min_hit_rate, scaffold) -> None:
         specs = bench_mod.load_specs(p)
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
+    if do_calibrate:
+        cfg = load_config()
+        if resolve_provider(cfg) == "none":
+            raise click.ClickException(
+                "calibration needs an embedding provider (set NVIDIA_API_KEY "
+                "or embedding.provider)")
+        try:
+            calib = bench_mod.calibrate(specs, cfg=cfg)
+        except EmbedError as exc:
+            raise click.ClickException(f"embedding failed: {exc}") from exc
+        click.echo(bench_mod.format_calibration(calib))
+        return
     result = bench_mod.run(specs, mode=mode, limit=limit, cfg=load_config())
     click.echo(bench_mod.format_report(result, mode=mode, limit=limit))
     if min_hit_rate is not None and result.hit_rate < min_hit_rate:

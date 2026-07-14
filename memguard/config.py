@@ -27,8 +27,18 @@ DEFAULTS: dict[str, Any] = {
         "local_model": "all-MiniLM-L6-v2",
     },
     "recall": {
-        # UserPromptSubmit hook: automatic, local, model-free memory recall.
+        # UserPromptSubmit hook: automatic memory recall. Everything injected
+        # here is resent with every later prompt of the session, so precision
+        # beats coverage: vector mode injects only above min_score (silence
+        # otherwise), pointer style injects one-liners instead of full text,
+        # and dedup never injects the same memory twice into one session.
         "enabled": True,
+        "mode": "auto",         # auto = vector when embeddings available, else fts
+        "min_score": 0.35,      # vector mode: cosine gate, calibrated for
+                                # nv-embedqa-e5-v5; tune per project with
+                                # `memguard bench <probe> --calibrate`
+        "style": "pointer",     # pointer = id + snippet (fetch via memory_get) | full
+        "dedup": True,          # skip memories already injected this session
         "budget_tokens": 500,
         "limit": 3,
         "min_prompt_chars": 12,

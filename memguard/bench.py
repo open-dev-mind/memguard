@@ -37,7 +37,7 @@ import yaml
 
 from memguard import db
 from memguard import memory as mem
-from memguard.embed import resolve_provider
+from memguard.embed import EmbedError, embed_texts, resolve_provider
 
 SAMPLE_SPEC = """\
 # memguard bench probe — seed memories, then ask questions that should recall them.
@@ -170,6 +170,97 @@ def run(specs: list[dict], *, mode: str = "hybrid", limit: int = 5,
                 conn.close()
         results.append(SpecResult(spec.get("name", "bench"), probe_results))
     return BenchResult(results)
+
+
+@dataclass
+class CalibrationResult:
+    """Score distributions for threshold calibration (WP6 recall.min_score).
+
+    positives — for each probe, the best cosine score among its *expected*
+    memories; negatives — the best score among everything else (the strongest
+    distractor). A good recall.min_score sits between the two distributions.
+    """
+    positives: list[float]
+    negatives: list[float]
+
+    @property
+    def suggestion(self) -> Optional[float]:
+        """Threshold maximizing kept-positives minus passed-negatives (Youden)."""
+        if not self.positives:
+            return None
+        best_t, best_j = None, float("-inf")
+        for t in sorted(set(self.positives + self.negatives)):
+            kept = sum(1 for p in self.positives if p >= t) / len(self.positives)
+            passed = (sum(1 for n in self.negatives if n >= t) / len(self.negatives)
+                      if self.negatives else 0.0)
+            j = kept - passed
+            if j > best_j:
+                best_t, best_j = t, j
+        return best_t
+
+
+def calibrate(specs: list[dict], *, cfg: dict) -> CalibrationResult:
+    """Embed every spec's memories + probe queries and collect the score
+    distributions that recall.min_score must separate. Needs a live embedding
+    provider; raises EmbedError when the calls fail."""
+    positives: list[float] = []
+    negatives: list[float] = []
+    for spec in specs:
+        with tempfile.TemporaryDirectory() as td:
+            conn = db.connect(Path(td) / "bench.db")
+            try:
+                handle_to_id: dict[str, int] = {}
+                for m in spec["memories"]:
+                    rid, _ = mem.add_memory(conn, m["content"], m.get("type", "decision"),
+                                            cfg=cfg, embed=False)
+                    handle_to_id[m["id"]] = rid
+                contents = [m["content"] for m in spec["memories"]]
+                vecs = embed_texts(contents, input_type="passage", cfg=cfg)
+                if vecs is None:
+                    raise EmbedError("no embedding provider (set NVIDIA_API_KEY)")
+                conn.executemany(
+                    "UPDATE memories SET embedding = ? WHERE id = ?",
+                    [(db.vec_to_blob(v), handle_to_id[m["id"]])
+                     for m, v in zip(spec["memories"], vecs)])
+                conn.commit()
+                queries = [p["query"] for p in spec["probes"]]
+                qvecs = embed_texts(queries, input_type="query", cfg=cfg) or []
+                for p, qvec in zip(spec["probes"], qvecs):
+                    expected = {handle_to_id[h] for h in (p.get("expect") or [])}
+                    scored = mem.vec_scored(conn, qvec)
+                    pos = [s for row, s in scored if row["id"] in expected]
+                    neg = [s for row, s in scored if row["id"] not in expected]
+                    if pos:
+                        positives.append(max(pos))
+                    if neg:
+                        negatives.append(max(neg))
+            finally:
+                conn.close()
+    return CalibrationResult(positives, negatives)
+
+
+def _dist(xs: list[float]) -> str:
+    if not xs:
+        return "(none)"
+    xs = sorted(xs)
+    return (f"min {xs[0]:.2f}  median {xs[len(xs) // 2]:.2f}  max {xs[-1]:.2f}  "
+            f"({len(xs)} sample(s))")
+
+
+def format_calibration(result: CalibrationResult) -> str:
+    lines = ["memguard bench --calibrate  (vector scores per probe)", "",
+             f"  expected hits    : {_dist(result.positives)}",
+             f"  best distractors : {_dist(result.negatives)}", ""]
+    t = result.suggestion
+    if t is None:
+        lines.append("not enough data for a suggestion (no expected hits scored)")
+        return "\n".join(lines)
+    kept = sum(1 for p in result.positives if p >= t) / len(result.positives)
+    blocked = (sum(1 for n in result.negatives if n < t) / len(result.negatives)
+               if result.negatives else 1.0)
+    lines.append(f"suggested recall.min_score: {t:.2f}  "
+                 f"(keeps {kept:.0%} of expected, silences {blocked:.0%} of distractors)")
+    return "\n".join(lines)
 
 
 def format_report(result: BenchResult, *, mode: str, limit: int) -> str:

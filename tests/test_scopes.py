@@ -120,3 +120,53 @@ def test_mcp_add_user_scope_and_search(root, conn):
     res = mcp._dispatch_tool("memory_search", {"query": "kebab-case", "scope": "both"},
                              conn, cfg=_CFG)
     assert "[user]" in res["content"][0]["text"]
+
+
+# --- WP6: vector recall across scopes --------------------------------------- #
+
+def _set_vec_at(conn, mid, vec):
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (db.vec_to_blob(vec), mid))
+    conn.commit()
+
+
+def test_recall_hits_none_without_provider(root, conn):
+    mem.add_memory(conn, "some project fact", embed=False, cfg=_CFG)
+    assert scopes.recall_hits(root, "some fact", cfg=_CFG, limit=3, min_score=0.1) is None
+
+
+def test_recall_hits_unions_scopes_thresholds_and_sorts(root, conn, monkeypatch):
+    pid = mem.add_memory(conn, "project fact", embed=False, cfg=_CFG)[0]
+    _set_vec_at(conn, pid, [1.0, 0.0])
+    low = mem.add_memory(conn, "unrelated fact", embed=False, cfg=_CFG)[0]
+    _set_vec_at(conn, low, [0.0, 1.0])
+    uid = _add_user("user fact")
+    uc = scopes.user_conn()
+    _set_vec_at(uc, uid, [0.9, 0.43589])  # unit-ish vector, cosine 0.9 vs [1,0]
+    uc.close()
+    monkeypatch.setattr(scopes, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    hits = scopes.recall_hits(root, "anything", cfg=_CFG, limit=5, min_score=0.5)
+    assert [(h["scope"], h["id"]) for h in hits] == [("project", pid), ("user", uid)]
+    assert hits[0]["score"] > hits[1]["score"] >= 0.5
+
+
+def test_touch_hits_bumps_only_named_rows(root, conn):
+    pid = mem.add_memory(conn, "project fact", embed=False, cfg=_CFG)[0]
+    other = mem.add_memory(conn, "other fact", embed=False, cfg=_CFG)[0]
+    uid = _add_user("user fact")
+    scopes.touch_hits(root, [("project", pid), ("user", uid)])
+    assert conn.execute("SELECT access_count FROM memories WHERE id = ?",
+                        (pid,)).fetchone()["access_count"] == 1
+    assert conn.execute("SELECT access_count FROM memories WHERE id = ?",
+                        (other,)).fetchone()["access_count"] == 0
+    uc = scopes.user_conn()
+    assert uc.execute("SELECT access_count FROM memories WHERE id = ?",
+                      (uid,)).fetchone()["access_count"] == 1
+    uc.close()
+
+
+def test_recall_hits_none_when_stores_hold_no_vectors(root, conn, monkeypatch):
+    mem.add_memory(conn, "vectorless fact", embed=False, cfg=_CFG)
+    monkeypatch.setattr(scopes, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    # embedding works, but nothing is embedded -> unavailable, not silence
+    assert scopes.recall_hits(root, "q", cfg=_CFG, limit=3, min_score=0.5) is None
