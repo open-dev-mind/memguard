@@ -195,6 +195,10 @@ Behavior:
   you created — leave only the deliverable in the tree.
 
 Code:
+- Before writing code, walk the ladder: does this need to exist at all → is it
+  already in the codebase → in the stdlib → a native platform feature → in an
+  installed dependency → then the minimum code that works. Skip rungs only
+  when you can say why.
 - Match the surrounding code: idiom, naming, comment density.
 - Comments only for constraints the code cannot show — never "what the next
   line does" or why a change is correct.
