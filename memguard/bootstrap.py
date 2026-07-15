@@ -124,6 +124,9 @@ Persistent project memory via MCP tools (`memory_search`, `memory_add`,
 `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
+- When compacting the conversation, the summary MUST preserve: the list of
+  files modified this session, the exact commands used to build/test, and the
+  current goal + next step (mirror them into `handoff_set` before compaction).
 - Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
   is blocked, adjust the approach instead of retrying the same call.
 {MG_END}"""
