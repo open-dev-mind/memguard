@@ -47,6 +47,9 @@ roi:                    # offline transcript mining: was an injected memory used
   enabled: true
   auto_scan: true       # incremental scan at session start (Claude Code transcripts)
   penalty: 0.05         # repeatedly-unused memories must clear min_score+penalty
+nudge:                  # one-line /clear reminder once the transcript grows large
+  enabled: true
+  transcript_mb: 5.0
 precompact:             # snapshot work state into the handoff before compaction
   enabled: true
 context:
@@ -196,6 +199,10 @@ Behavior:
   stays in every status report until the user decides it.
 - Clean up after yourself: stop processes you started, delete scratch files
   you created — leave only the deliverable in the tree.
+- Delegate independent research/exploration (codebase scans, docs lookup,
+  dependency questions) to a subagent or separate context when your tool
+  supports it, and pick the cheapest model that is adequate for that subtask —
+  only the conclusion should return; keep the main context for decisions.
 
 Code:
 - Before writing code, walk the ladder: does this need to exist at all → is it
@@ -209,6 +216,27 @@ Code:
 }
 
 STYLE_FILES = ("CLAUDE.md", "GEMINI.md", "AGENTS.md")
+
+# Written to .claude/agents/research.md by init (only if absent — user edits
+# win). Deliberately no `model:` in the frontmatter: the delegating agent
+# picks the cheapest adequate model per spawn instead of a hardcoded one.
+RESEARCH_AGENT_MD = """\
+---
+name: research
+description: Read-only research and exploration agent. Use PROACTIVELY for
+  codebase exploration, dependency/API research, docs lookup and any
+  independent fact-finding that would otherwise fill the main context.
+  Explores in its own context and returns only the conclusion.
+tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
+---
+You are a research subagent. Explore, read and search as much as you need —
+your context is disposable; only your final report returns to the caller.
+
+- Answer exactly the question you were given; never modify files.
+- Report the conclusion first, then the minimum evidence (paths, line refs,
+  links). Drop anything that does not change what the caller does next.
+- Keep the report under ~300 words unless the caller asked for more.
+"""
 
 _HOOK_CMD = "python -m memguard hook "
 
@@ -430,6 +458,9 @@ def init_project(target: Path, echo: Callable[[str], None],
     _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)
     _inject_cline_rules(target, echo)
+    agents_dir = target / ".claude" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    _write_if_missing(agents_dir / "research.md", RESEARCH_AGENT_MD, echo)
     if style:
         # not just STYLE_FILES: Cline reads .clinerules, and only newer versions
         # also read AGENTS.md — inject there too so every tool gets the contract

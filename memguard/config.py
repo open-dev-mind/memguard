@@ -59,6 +59,13 @@ DEFAULTS: dict[str, Any] = {
         "penalty": 0.05,        # zero-ROI memories must clear min_score+penalty
         "min_injections": 3,    # don't judge a memory before this many injections
     },
+    "nudge": {
+        # When the session transcript grows past the threshold, inject a
+        # one-line reminder (once per session): update the handoff and suggest
+        # /clear — the cheapest lever against context cost.
+        "enabled": True,
+        "transcript_mb": 5.0,
+    },
     "precompact": {
         # WP6 stage 3: snapshot work state into the handoff right before
         # context compaction (never overwrites a handoff updated this session).

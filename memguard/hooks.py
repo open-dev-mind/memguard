@@ -223,6 +223,48 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
             pconn.close()
 
 
+# recall_log sentinel marking "this session was already nudged" — rides the
+# existing per-session dedup table instead of adding a one-column table.
+_NUDGE_KEY = ("nudge", 0)
+
+
+def clear_nudge(root: Optional[Path], payload: dict) -> str:
+    """One-line /clear reminder when the session transcript grows large.
+
+    /clear is the one context lever that cannot be automated (it is a user
+    command), but with the handoff kept fresh it is also free — so once the
+    transcript passes nudge.transcript_mb, remind the agent to sync the
+    handoff and suggest /clear to the user. At most once per session.
+    """
+    cfg = load_config(root)["nudge"]
+    if not cfg.get("enabled", True):
+        return ""
+    session_id = str(payload.get("session_id") or "")
+    tp = payload.get("transcript_path")
+    if not session_id or not tp:
+        return ""
+    try:
+        size_mb = Path(tp).stat().st_size / 1_000_000
+    except OSError:
+        return ""
+    if size_mb < float(cfg.get("transcript_mb", 5.0)):
+        return ""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return ""
+    try:
+        if _NUDGE_KEY in memory.recalled(conn, session_id):
+            return ""
+        memory.log_recall(conn, session_id, [_NUDGE_KEY])
+    finally:
+        conn.close()
+    return (f"<memguard-nudge>This session's context is large (transcript "
+            f"~{size_mb:.0f} MB). Make sure the handoff is current "
+            f"(handoff_set), then suggest the user run /clear once the "
+            f"current task wraps up - the handoff survives it.</memguard-nudge>")
+
+
 def pre_compact(root: Optional[Path], payload: dict) -> str:
     """Compaction insurance (WP6 stage 3): snapshot the work state into the
     handoff right before the transcript is summarized away.
@@ -322,7 +364,8 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
             parts = [worklog_index(root, payload), session_index(root, payload)]
             return (0, "\n".join(p for p in parts if p), "")
         if event == "user-prompt-submit":
-            return (0, recall_block(root, payload), "")
+            parts = [recall_block(root, payload), clear_nudge(root, payload)]
+            return (0, "\n".join(p for p in parts if p), "")
         if event == "pre-compact":
             return (0, "", pre_compact(root, payload))
         return (0, "", f"[memguard] unknown hook event '{event}'")

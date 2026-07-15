@@ -305,3 +305,42 @@ def test_pre_compact_missing_transcript_is_quiet(root, conn):
     code, out, err = handle_hook("pre-compact",
                                  {"cwd": str(root), "session_id": "nope"})
     assert (code, out, err) == (0, "", "")
+
+
+# --- /clear nudge ------------------------------------------------------------ #
+
+def _big_transcript(tmp_path, size=2_000_000, name="t.jsonl"):
+    f = tmp_path / name
+    f.write_bytes(b"x" * size)
+    return f
+
+
+def test_clear_nudge_fires_once_per_session(root, conn, tmp_path):
+    _write_cfg(root, "nudge:\n  transcript_mb: 1\n")
+    f = _big_transcript(tmp_path)
+    payload = {"cwd": str(root), "prompt": "keep working on the parser please",
+               "session_id": "n1", "transcript_path": str(f)}
+    out = handle_hook("user-prompt-submit", payload)[1]
+    assert "<memguard-nudge>" in out and "/clear" in out
+    assert handle_hook("user-prompt-submit", payload)[1] == ""  # once per session
+    other = dict(payload, session_id="n2")
+    assert "<memguard-nudge>" in handle_hook("user-prompt-submit", other)[1]
+
+
+def test_clear_nudge_quiet_below_threshold_and_when_disabled(root, conn, tmp_path):
+    f = _big_transcript(tmp_path, size=1000)
+    payload = {"cwd": str(root), "prompt": "keep working on the parser please",
+               "session_id": "n3", "transcript_path": str(f)}
+    assert handle_hook("user-prompt-submit", payload)[1] == ""  # small transcript
+    _write_cfg(root, "nudge:\n  enabled: false\n  transcript_mb: 0\n")
+    assert handle_hook("user-prompt-submit", payload)[1] == ""  # disabled
+
+
+def test_clear_nudge_coexists_with_recall(root, conn, cfg, tmp_path):
+    _write_cfg(root, "nudge:\n  transcript_mb: 1\n")
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+    f = _big_transcript(tmp_path)
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "how does auth work here?",
+                       "session_id": "n4", "transcript_path": str(f)})[1]
+    assert "JWT" in out and "<memguard-nudge>" in out

@@ -238,3 +238,21 @@ def test_claude_md_block_carries_compaction_directive(tmp_path):
     bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
     text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
     assert "When compacting" in text and "handoff_set" in text
+
+
+def test_init_writes_research_agent_without_model(tmp_path):
+    bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
+    agent = tmp_path / ".claude" / "agents" / "research.md"
+    text = agent.read_text(encoding="utf-8")
+    assert "name: research" in text and "model:" not in text
+    # user edits win on re-init
+    agent.write_text("my own agent", encoding="utf-8")
+    bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
+    assert agent.read_text(encoding="utf-8") == "my own agent"
+
+
+def test_style_block_carries_delegation_line(tmp_path):
+    bootstrap.init_project(tmp_path, lambda _: None, style="fable",
+                           home=tmp_path / "home")
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "cheapest model that is adequate" in text
