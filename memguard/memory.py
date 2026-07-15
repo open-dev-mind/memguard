@@ -21,6 +21,9 @@ from memguard.tokens import count_tokens
 MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "pattern", "preference"]
 _RRF_K = 60
 _DEFAULT_SUPERSEDE_THRESHOLD = 0.9
+# Mem0-style NOOP: above this cosine the "new" fact is the stored fact — skip
+# the insert instead of piling up near-identical rows that recall then dedups.
+_DEFAULT_NOOP_THRESHOLD = 0.97
 
 # A memory is "superseded" once another row points at it via supersedes_id.
 # Superseded rows stay in the DB for history but drop out of recall/context.
@@ -105,15 +108,22 @@ def add_memory(
     anchor: Optional[str] = None,
     on_near: Optional[Callable[[sqlite3.Row, float], None]] = None,
     supersede_threshold: float = _DEFAULT_SUPERSEDE_THRESHOLD,
+    on_noop: Optional[Callable[[sqlite3.Row, float], None]] = None,
+    noop_threshold: float = _DEFAULT_NOOP_THRESHOLD,
 ) -> tuple[int, bool]:
     """Insert a memory; embedding is best-effort. Returns (rowid, embedded).
 
     Provenance (*source_tool*/*session*) and *anchor* are stored as given.
     *supersedes* records that this memory replaces #N (which then drops out of
-    recall). When embeddings are on and no explicit *supersedes* is passed, a
-    near-duplicate above *supersede_threshold* is reported via *on_near* — the
-    caller turns that into a "may supersede #N" hint. The add itself never
-    blocks: detection is advisory, superseding is an explicit act.
+    recall). When embeddings are on and no explicit *supersedes* is passed,
+    near-duplicates are handled in two bands:
+
+      * >= *noop_threshold* — the fact is already stored: skip the insert
+        (NOOP) and return the existing row's id; *on_noop* is told about it.
+        FTS-only adds (no vector) cannot be deduplicated this way.
+      * >= *supersede_threshold* — similar but not identical: insert and
+        report via *on_near*, which the caller turns into a "may supersede #N"
+        hint. Superseding stays an explicit act.
     """
     if not content or not content.strip():
         raise ValueError("empty memory content")
@@ -126,10 +136,16 @@ def add_memory(
         except EmbedError as exc:
             if warn:
                 warn(f"embedding skipped ({exc}); stored without vector")
-    if vec is not None and supersedes is None and on_near is not None:
+    if vec is not None and supersedes is None:
         near = _nearest_active(conn, vec, project=project)
-        if near is not None and near[1] >= supersede_threshold:
-            on_near(near[0], near[1])
+        if near is not None:
+            row, score = near
+            if score >= noop_threshold:
+                if on_noop:
+                    on_noop(row, score)
+                return int(row["id"]), True
+            if on_near is not None and score >= supersede_threshold:
+                on_near(row, score)
     cur = conn.execute(
         "INSERT INTO memories (type, content, project, tags, embedding, "
         "source_tool, session, supersedes_id, anchor) "

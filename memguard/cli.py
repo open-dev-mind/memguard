@@ -115,11 +115,18 @@ def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, 
     except FileNotFoundError as exc:
         raise click.ClickException(str(exc)) from exc
     near: list[tuple] = []
+    noop: list[tuple] = []
     rowid, embedded = mem.add_memory(
         conn, content, mtype, project=project, tags=tags, cfg=load_config(),
         embed=not no_embed, warn=lambda m: click.echo(f"[warn] {m}", err=True),
         source_tool="cli", supersedes=supersedes, anchor=anchor,
-        on_near=lambda row, score: near.append((row, score)))
+        on_near=lambda row, score: near.append((row, score)),
+        on_noop=lambda row, score: noop.append((row, score)))
+    if noop:
+        row, score = noop[0]
+        click.echo(f"not saved: {int(score * 100)}% identical to #{row['id']} "
+                   f"(already stored; use --supersedes {row['id']} if it changed)")
+        return
     where = "" if scope == "project" else " [user]"
     click.echo(f"saved #{rowid}{where}" + ("" if embedded else " (FTS only)"))
     scope_flag = " --scope user" if scope == "user" else ""

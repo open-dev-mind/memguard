@@ -86,12 +86,15 @@ def test_mark_supersedes_after_the_fact(conn):
 # --- near-duplicate detection (faked embeddings) --------------------------- #
 
 def test_near_duplicate_hint_fires(conn, monkeypatch):
-    monkeypatch.setattr(mem, "embed_texts", _const_embed)
+    # the hint band is [supersede_threshold, noop_threshold): similar but not
+    # identical — identical vectors are a NOOP now, not a hint
+    monkeypatch.setattr(mem, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
     first, _ = mem.add_memory(conn, "auth uses JWT tokens", cfg=_CFG, embed=True)
+    monkeypatch.setattr(mem, "embed_texts", lambda texts, **kw: [[0.93, 0.3676]])
     seen = []
     mem.add_memory(conn, "authentication is JWT based", cfg=_CFG, embed=True,
                    on_near=lambda row, score: seen.append((row["id"], score)))
-    assert seen and seen[0][0] == first and seen[0][1] >= 0.9
+    assert seen and seen[0][0] == first and 0.9 <= seen[0][1] < 0.97
 
 
 def test_no_hint_when_supersedes_explicit(conn, monkeypatch):

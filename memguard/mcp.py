@@ -320,16 +320,24 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
         target, close = (scopes.user_conn(create=True), True) if scope == "user" else (conn, False)
         warns: list[str] = []
         near: list[tuple] = []
+        noop: list[tuple] = []
         try:
             rowid, embedded = memory.add_memory(
                 target, args["content"], args.get("type", "decision"),
                 tags=args.get("tags"), cfg=cfg, warn=warns.append,
                 source_tool=_CLIENT_NAME or "mcp",
                 supersedes=args.get("supersedes"), anchor=args.get("anchor"),
-                on_near=lambda row, score: near.append((row, score)))
+                on_near=lambda row, score: near.append((row, score)),
+                on_noop=lambda row, score: noop.append((row, score)))
         finally:
             if close:
                 target.close()
+        if noop:
+            row, score = noop[0]
+            return _text_result(
+                f"Not saved: {int(score * 100)}% identical to existing memory "
+                f"#{row['id']} — this fact is already stored. If it genuinely "
+                f"changed, save the new version with supersedes={row['id']}.")
         where = " in user memory" if scope == "user" else ""
         note = " (FTS only)" if not embedded else ""
         suffix = f" [{'; '.join(warns)}]" if warns else ""

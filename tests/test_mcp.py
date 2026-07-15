@@ -160,3 +160,14 @@ def test_memory_get_user_scope_without_store_is_error(root, conn):
                  {"name": "memory_get", "arguments": {"id": 1, "scope": "user"}})
     assert resp["result"]["isError"] is True
     assert "No user memory store" in resp["result"]["content"][0]["text"]
+
+
+def test_memory_add_noop_reports_existing_id(root, conn, monkeypatch):
+    from memguard import memory as mem_mod
+    monkeypatch.setattr(mem_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    cfg = {"embedding": {"provider": "local"}}
+    mcp._dispatch_tool("memory_add", {"content": "fact one"}, conn, cfg=cfg)
+    resp = mcp._dispatch_tool("memory_add", {"content": "fact one again"}, conn, cfg=cfg)
+    text = resp["content"][0]["text"]
+    assert "Not saved" in text and "#1" in text and "supersedes=1" in text
+    assert conn.execute("SELECT COUNT(*) AS n FROM memories").fetchone()["n"] == 1

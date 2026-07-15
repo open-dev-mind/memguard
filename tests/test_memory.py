@@ -183,3 +183,37 @@ def test_build_context_query_uses_or_semantics(conn, cfg):
     _add(conn, "auth uses JWT tokens, not sessions", cfg=cfg)
     block = memory.build_context(conn, query="how does auth work in this app?", cfg=cfg)
     assert "JWT" in block
+
+
+def _add_vec(conn, cfg, content, vec, monkeypatch, **kw):
+    monkeypatch.setattr(memory, "embed_texts", lambda texts, **_kw: [vec])
+    return memory.add_memory(conn, content, cfg=cfg, **kw)
+
+
+def test_add_noop_skips_near_identical_memory(conn, cfg, monkeypatch):
+    noop, near = [], []
+    a, _ = _add_vec(conn, cfg, "auth uses JWT", [1.0, 0.0], monkeypatch)
+    b, embedded = _add_vec(conn, cfg, "auth uses JWT tokens", [0.999, 0.0447],
+                           monkeypatch,  # cosine ~0.999 >= 0.97
+                           on_noop=lambda row, s: noop.append((row["id"], s)),
+                           on_near=lambda row, s: near.append(row["id"]))
+    assert b == a and embedded is True          # existing id returned
+    assert noop and noop[0][0] == a and noop[0][1] >= 0.97
+    assert not near                              # noop wins over the hint
+    assert memory.stats(conn)["total"] == 1      # nothing was inserted
+
+
+def test_add_between_thresholds_inserts_with_supersede_hint(conn, cfg, monkeypatch):
+    near = []
+    a, _ = _add_vec(conn, cfg, "auth uses JWT", [1.0, 0.0], monkeypatch)
+    b, _ = _add_vec(conn, cfg, "auth uses JWT via cookies", [0.93, 0.3676],
+                    monkeypatch,  # cosine ~0.93: > supersede 0.9, < noop 0.97
+                    on_near=lambda row, s: near.append(row["id"]))
+    assert b != a and near == [a]
+    assert memory.stats(conn)["total"] == 2
+
+
+def test_add_explicit_supersedes_bypasses_noop(conn, cfg, monkeypatch):
+    a, _ = _add_vec(conn, cfg, "old fact", [1.0, 0.0], monkeypatch)
+    b, _ = _add_vec(conn, cfg, "old fact", [1.0, 0.0], monkeypatch, supersedes=a)
+    assert b != a and memory.superseded_by(conn, a) == b
