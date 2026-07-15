@@ -425,7 +425,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 245 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 257 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -435,6 +435,27 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.4.1 — 2026-07-15
+Ekonomia kontekstu ciąg dalszy — praktyki z przeglądu narzędzi/forów 2026,
+plus poprawki jakości pamięci:
+
+- **NOOP przy `memory_add`** (à la Mem0) — wpis ≥97% podobny do istniejącego
+  nie jest zapisywany; wraca id istniejącego wpisu i komunikat „Not saved:
+  N% identical to #X". Pasmo podpowiedzi supersede: 0.90–0.97.
+- **Dyrektywa kompakcji** w bloku MemGuard CLAUDE.md — streszczenie kompakcji
+  musi zachować zmienione pliki, komendy testów i cel + następny krok.
+- **Przypominajka `/clear`** — gdy transkrypt sesji przekroczy
+  `nudge.transcript_mb` (domyślnie 5 MB), hook raz na sesję przypomina:
+  zaktualizuj handoff i zaproponuj `/clear`.
+- **Delegacja do subagentów** w bloku stylu `fable` (trafia też do Gemini,
+  Antigravity i Cline) + szablon `.claude/agents/research.md` pisany przez
+  `init` — read-only agent researchowy bez przypisanego modelu (delegujący
+  wybiera najtańszy adekwatny). Blok stylu dostał też drabinę decyzyjną
+  („czy to musi istnieć → repo → stdlib → platforma → zależność → minimum
+  kodu") i jest wstrzykiwany również do `.clinerules`.
+- **`memory_context` z zapytaniem** używa semantyki OR (jak recall) — koniec
+  z „Memory is empty" przy naturalnych pytaniach (pytanie #2).
 
 ### 0.4.0 — 2026-07-14
 Ubezpieczenie od kompakcji (WP6 etap 3) — domyka cały pakiet oszczędzania
