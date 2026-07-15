@@ -223,3 +223,12 @@ def test_default_rules_yaml_is_valid(tmp_path):
     enabled = {r.id for r in loaded if r.enabled}
     assert "protect-secrets" in enabled
     assert "tests-before-stop" not in enabled  # opt-in, not a surprise
+
+
+def test_style_fable_lands_in_clinerules_too(tmp_path):
+    home = tmp_path / "home"
+    bootstrap.init_project(tmp_path, lambda _: None, style="fable", home=home)
+    text = (tmp_path / ".clinerules").read_text(encoding="utf-8")
+    assert bootstrap.MG_START in text          # memguard block still there
+    assert bootstrap.MG_STYLE_START in text    # style block appended
+    assert "walk the ladder" in text

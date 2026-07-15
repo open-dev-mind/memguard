@@ -394,12 +394,14 @@ def _inject_md_block(path: Path, block: str, echo: Callable[[str], None],
         echo(f"  keep   {path.name} ({label} current)")
 
 
-def _inject_cline_rules(target: Path, echo: Callable[[str], None]) -> None:
+def _cline_rules_path(target: Path) -> Path:
     """Cline reads `.clinerules` as a single file or as a directory of .md files."""
     path = target / ".clinerules"
-    if path.is_dir():
-        path = path / "memguard.md"
-    _inject_md_block(path, CLINE_RULES_BLOCK, echo)
+    return path / "memguard.md" if path.is_dir() else path
+
+
+def _inject_cline_rules(target: Path, echo: Callable[[str], None]) -> None:
+    _inject_md_block(_cline_rules_path(target), CLINE_RULES_BLOCK, echo)
 
 
 def init_project(target: Path, echo: Callable[[str], None],
@@ -426,8 +428,11 @@ def init_project(target: Path, echo: Callable[[str], None],
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)
     _inject_cline_rules(target, echo)
     if style:
-        for name in STYLE_FILES:
-            _inject_md_block(target / name, STYLE_BLOCKS[style], echo,
+        # not just STYLE_FILES: Cline reads .clinerules, and only newer versions
+        # also read AGENTS.md — inject there too so every tool gets the contract
+        for path in [*(target / name for name in STYLE_FILES),
+                     _cline_rules_path(target)]:
+            _inject_md_block(path, STYLE_BLOCKS[style], echo,
                              start=MG_STYLE_START, end=MG_STYLE_END,
                              label=f"style block '{style}'")
     echo("Done. Restart your AI CLI session in this folder to load the MCP server + hooks.")
