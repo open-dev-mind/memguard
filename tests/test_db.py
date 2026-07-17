@@ -42,6 +42,19 @@ def test_find_root_none_without_dir(tmp_path, monkeypatch):
     assert db.find_root(tmp_path) is None
 
 
+def test_find_root_skips_user_store(tmp_path, monkeypatch):
+    """~/.memguard (the user-scoped store) must never resolve as a project."""
+    monkeypatch.delenv("MEMGUARD_ROOT", raising=False)
+    monkeypatch.setenv("MEMGUARD_HOME", str(tmp_path))
+    (tmp_path / db.DIR_NAME).mkdir()
+    below = tmp_path / "projects" / "x"
+    below.mkdir(parents=True)
+    assert db.find_root(below) is None
+    # a real project between start and home still wins
+    (below / db.DIR_NAME).mkdir()
+    assert db.find_root(below) == below
+
+
 def test_connect_no_create_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         db.connect(tmp_path / "nope" / "memory.db", create=False)

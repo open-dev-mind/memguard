@@ -124,13 +124,18 @@ def find_root(start: Optional[Path] = None) -> Optional[Path]:
     """Nearest directory containing `.memguard/`, walking up from *start*.
 
     `MEMGUARD_ROOT` overrides (useful for hooks running outside the project).
+    The user-scoped store (`~/.memguard`) is never a project root — without
+    this, any directory under a home with a user store resolves to home.
     """
     env = os.environ.get("MEMGUARD_ROOT")
     if env:
         return Path(env).expanduser()
     start = (start or Path.cwd()).resolve()
+    # both spellings of home: user_root() honors MEMGUARD_HOME / Path.home(),
+    # expanduser tracks the login env even when Path.home() is redirected
+    skip = {user_root(), Path(os.path.expanduser("~")) / DIR_NAME}
     for parent in [start, *start.parents]:
-        if (parent / DIR_NAME).is_dir():
+        if (parent / DIR_NAME) not in skip and (parent / DIR_NAME).is_dir():
             return parent
     return None
 
