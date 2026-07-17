@@ -190,10 +190,11 @@ TOOLS = [
     {
         "name": "models_list",
         "description": (
-            "List the free OpenRouter models (id, context window, purpose) available for "
-            "delegation. Check it once per session before using `code_delegate`, then pick "
-            "the model per task via its `model` argument: a coding model to write code, a "
-            "stronger reasoning model to review or draft tests. Cached ~24h."
+            "List the free models available for delegation (OpenRouter ':free' catalog + "
+            "NVIDIA NIM endpoints), each with id, provider and purpose. Check it once per "
+            "session before using `code_delegate`, then pick the model per task via its "
+            "`model` argument: a coding model to write code, a stronger reasoning model "
+            "to review or draft tests. Cached ~24h."
         ),
         "inputSchema": {
             "type": "object",
@@ -462,17 +463,18 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
         return _text_result(f"[draft by {model} — review before applying]\n\n{text}")
     if name == "models_list":
         try:
-            models = llm.list_free_models(cfg, refresh=bool(args.get("refresh")))
+            models = llm.list_models(cfg, refresh=bool(args.get("refresh")))
         except llm.LLMError as exc:
             return _text_result(f"Model catalog unavailable ({exc}) — use the "
                                 "configured default model.")
         if not models:
             return _text_result("No free models in the catalog right now — use the "
                                 "configured default model.")
-        lines = [f"- {m['id']} (ctx {m['context']}): {m['note']}" for m in models]
+        lines = [f"- {m['id']} [{m.get('provider', 'openrouter')}]"
+                 f" (ctx {m['context'] or '?'}): {m['note']}" for m in models]
         return _text_result(
-            "Free OpenRouter models — pick per task, pass as `model` to "
-            "code_delegate:\n" + "\n".join(lines))
+            "Free models (openrouter = ':free' catalog, nvidia = NIM endpoint) — "
+            "pick per task, pass as `model` to code_delegate:\n" + "\n".join(lines))
     if name == "handoff_get":
         row = worklog.get_handoff(conn)
         if row is None:

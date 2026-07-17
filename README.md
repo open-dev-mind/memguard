@@ -436,6 +436,25 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 ## Historia wersji
 
+### 0.4.4 — 2026-07-17
+Katalog modeli rozszerzony o darmowe endpointy NVIDIA NIM.
+
+- **`models_list` (CLI: `memguard models`) łączy dwa katalogi**: darmowe
+  modele `:free` z OpenRoutera (jak dotąd) oraz modele czatowe hostowane na
+  NIM (`integrate.api.nvidia.com`) — każdy wiersz z polem providera.
+- **Opisy modeli NIM z publicznego API wyszukiwarki NGC** (backendu
+  build.nvidia.com): API `/v1/models` NIM zwraca same id, więc opisy, tagi
+  przeznaczenia (reasoning/coding/vision/…) i popularność dochodzą z NGC;
+  do katalogu trafia top 30 modeli czatowych (`playgroundtype_chat`).
+- **Routing gołych id z katalogu NIM**: model wybrany z części NIM idzie
+  wprost na NIM (przy `delegate.provider: auto` lub `nvidia`); jawnie
+  skonfigurowany provider nadal wygrywa. Bez tego goły id lądował na
+  OpenRouterze jako model płatny albo HTTP 404.
+- Cache jak dotąd: `~/.memguard/nim_models_cache.json`, TTL
+  `delegate.models_ttl_h`, fail-open (przy braku sieci nieświeży cache);
+  bez `NVIDIA_API_KEY` część NIM jest po prostu pusta. API NGC jest
+  nieudokumentowane — jego awaria nie blokuje części OpenRouterowej.
+
 ### 0.4.3 — 2026-07-17
 Routing delegacji: model z katalogu zawsze na OpenRouter, NIM jako fallback.
 

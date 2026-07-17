@@ -165,18 +165,20 @@ def delegate(task, context_files, model) -> None:
 @cli.command()
 @click.option("--refresh", is_flag=True, help="Bypass the cache and re-fetch.")
 def models(refresh) -> None:
-    """List the free OpenRouter models available for delegation."""
+    """List the free models (OpenRouter + NVIDIA NIM) available for delegation."""
     from memguard import llm  # noqa: PLC0415
 
     try:
-        rows = llm.list_free_models(load_config(), refresh=refresh)
+        rows = llm.list_models(load_config(), refresh=refresh)
     except llm.LLMError as exc:
         raise click.ClickException(f"model catalog unavailable ({exc})") from exc
     if not rows:
         click.echo("(no free models in the catalog right now)")
         return
     for m in rows:
-        click.echo(f"{m['id']:<55} ctx {m['context']:>9}  {m['note']}")
+        ctx = str(m["context"]) if m["context"] else "?"
+        click.echo(f"{m['id']:<55} [{m.get('provider', 'openrouter'):<10}] "
+                   f"ctx {ctx:>9}  {m['note']}")
 
 
 @cli.command()
