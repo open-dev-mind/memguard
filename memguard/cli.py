@@ -3,6 +3,8 @@
 Subcommands:
   init     — wire memory + rules into a project (idempotent)
   add / search / context / stats / reembed / gc — work with memory by hand
+  delegate — draft code with a cheap model (code_delegate by hand)
+  models   — list the free OpenRouter models available for delegation
   serve    — run the MCP server (stdio) for AI CLIs
   hook     — hook dispatcher used by .claude/settings.json (not for humans)
   rules    — show / validate .memguard/rules.yaml
@@ -135,6 +137,46 @@ def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, 
                    f"([{row['type']}] {' '.join(row['content'].split())[:60]}) - "
                    f"run `memguard supersede {rowid} {row['id']}{scope_flag}` "
                    f"if it replaces it")
+
+
+@cli.command()
+@click.argument("task")
+@click.option("--context-file", "context_files", multiple=True,
+              type=click.Path(exists=True),
+              help="File(s) inlined as context for the cheap model (repeatable).")
+@click.option("--model", "model", default=None,
+              help="Model id to use instead of the configured default "
+                   "(see `memguard models`).")
+def delegate(task, context_files, model) -> None:
+    """Draft code for TASK with the configured cheap model (prints the draft)."""
+    from memguard import llm  # noqa: PLC0415
+
+    ctx = "\n\n".join(f"--- {p} ---\n{Path(p).read_text(encoding='utf-8')}"
+                      for p in context_files) or None
+    try:
+        model, text = llm.generate_code(task, context=ctx, model=model,
+                                        cfg=load_config())
+    except llm.LLMError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"[draft by {model} - review before applying]\n")
+    click.echo(text)
+
+
+@cli.command()
+@click.option("--refresh", is_flag=True, help="Bypass the cache and re-fetch.")
+def models(refresh) -> None:
+    """List the free OpenRouter models available for delegation."""
+    from memguard import llm  # noqa: PLC0415
+
+    try:
+        rows = llm.list_free_models(load_config(), refresh=refresh)
+    except llm.LLMError as exc:
+        raise click.ClickException(f"model catalog unavailable ({exc})") from exc
+    if not rows:
+        click.echo("(no free models in the catalog right now)")
+        return
+    for m in rows:
+        click.echo(f"{m['id']:<55} ctx {m['context']:>9}  {m['note']}")
 
 
 @cli.command()

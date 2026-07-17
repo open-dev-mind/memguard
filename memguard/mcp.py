@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from memguard import __version__, db, memory, scopes, worklog
+from memguard import __version__, db, llm, memory, scopes, worklog
 from memguard.config import load_config, load_dotenv
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -148,6 +148,58 @@ TOOLS = [
                 "query": {"type": "string"},
                 "budget": {"type": "integer", "default": 1500, "minimum": 100},
                 "scope": _READ_SCOPE_PROP,
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+        },
+    },
+    {
+        "name": "code_delegate",
+        "description": (
+            "Draft code with the project's configured cheap model instead of writing it "
+            "yourself. Division of labor: YOU plan, decide, review and test; the cheap "
+            "model types the code. Use it for any non-trivial code writing. Give a "
+            "self-contained task (goal, target files, interfaces, constraints) and paste "
+            "the relevant existing code into `context` — the model sees nothing else. "
+            "ALWAYS review the returned draft before applying it; you own the result."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "description": ("Self-contained spec of the code to write: goal, "
+                                    "expected interface, constraints, style notes."),
+                },
+                "context": {
+                    "type": "string",
+                    "description": ("Relevant existing code/docs pasted verbatim "
+                                    "(signatures to match, surrounding code, examples)."),
+                },
+                "model": {
+                    "type": "string",
+                    "description": ("Exact model id to use instead of the configured "
+                                    "default — pick it per task from `models_list` "
+                                    "(coding model for code, stronger reasoning model "
+                                    "for review/test drafts)."),
+                },
+                "project_dir": _PROJECT_DIR_PROP,
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "models_list",
+        "description": (
+            "List the free OpenRouter models (id, context window, purpose) available for "
+            "delegation. Check it once per session before using `code_delegate`, then pick "
+            "the model per task via its `model` argument: a coding model to write code, a "
+            "stronger reasoning model to review or draft tests. Cached ~24h."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "refresh": {"type": "boolean", "default": False,
+                            "description": "Bypass the cache and re-fetch the catalog."},
                 "project_dir": _PROJECT_DIR_PROP,
             },
         },
@@ -399,6 +451,28 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
             if b:
                 blocks.append(b)
         return _text_result("\n\n".join(blocks) or "Memory is empty.")
+    if name == "code_delegate":
+        try:
+            model, text = llm.generate_code(args["task"], context=args.get("context"),
+                                            model=args.get("model"), cfg=cfg)
+        except llm.LLMError as exc:
+            # Not isError: delegation degrades to normal work, it never blocks it.
+            return _text_result(f"Code delegation unavailable ({exc}). Write this "
+                                "code yourself and mention delegation was skipped.")
+        return _text_result(f"[draft by {model} — review before applying]\n\n{text}")
+    if name == "models_list":
+        try:
+            models = llm.list_free_models(cfg, refresh=bool(args.get("refresh")))
+        except llm.LLMError as exc:
+            return _text_result(f"Model catalog unavailable ({exc}) — use the "
+                                "configured default model.")
+        if not models:
+            return _text_result("No free models in the catalog right now — use the "
+                                "configured default model.")
+        lines = [f"- {m['id']} (ctx {m['context']}): {m['note']}" for m in models]
+        return _text_result(
+            "Free OpenRouter models — pick per task, pass as `model` to "
+            "code_delegate:\n" + "\n".join(lines))
     if name == "handoff_get":
         row = worklog.get_handoff(conn)
         if row is None:

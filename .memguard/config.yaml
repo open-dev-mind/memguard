@@ -13,3 +13,8 @@ session_start:          # micro-index at session start (instead of a context dum
   top: 5
 context:
   default_budget: 1500
+delegate:               # cheap-model code drafting via the code_delegate tool
+  enabled: true
+  provider: auto        # auto | openrouter | nvidia | none  (auto = first key found)
+  model: nvidia/nemotron-3-ultra-550b-a55b:free   # default; agent may pick per task
+  models_ttl_h: 24      # cache lifetime of the free-model catalog (models_list)

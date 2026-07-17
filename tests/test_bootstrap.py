@@ -256,3 +256,21 @@ def test_style_block_carries_delegation_line(tmp_path):
                            home=tmp_path / "home")
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "cheapest model that is adequate" in text
+
+
+def test_all_blocks_carry_code_delegate_mandate(tmp_path):
+    (tmp_path / ".clinerules").write_text("mine", encoding="utf-8")
+    bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
+    for name in ("CLAUDE.md", "GEMINI.md", ".clinerules"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        assert "code_delegate" in text, name
+        assert "Division of labor" in text, name
+
+
+def test_default_config_yaml_carries_delegate_section(tmp_path):
+    import yaml
+    bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
+    cfg = yaml.safe_load((tmp_path / DIR_NAME / "config.yaml")
+                         .read_text(encoding="utf-8"))
+    assert cfg["delegate"]["provider"] == "auto"
+    assert cfg["delegate"]["model"].endswith(":free")

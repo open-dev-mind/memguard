@@ -50,6 +50,18 @@ DEFAULTS: dict[str, Any] = {
         "top": 5,
     },
     "context": {"default_budget": 1500},
+    "delegate": {
+        # Model division of labor: the main (expensive) model plans, reviews
+        # and tests; the `code_delegate` MCP tool drafts code with this cheap
+        # model instead. auto = first provider whose API key is set.
+        "enabled": True,
+        "provider": "auto",            # auto | openrouter | nvidia | none
+        "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "temperature": 0.2,
+        "max_tokens": 8192,
+        "timeout_s": 180,
+        "models_ttl_h": 24,            # cache lifetime of the free-model catalog
+    },
     "roi": {
         # WP6 stage 2: offline transcript mining — was an injected memory ever
         # used? Feeds `memguard roi` / `report` and a recall score penalty.

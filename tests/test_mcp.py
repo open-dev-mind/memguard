@@ -30,7 +30,8 @@ def test_tools_list(conn):
     resp = _call(conn, "tools/list")
     names = {t["name"] for t in resp["result"]["tools"]}
     assert names == {"memory_search", "memory_add", "memory_get", "memory_context",
-                     "memory_supersede", "handoff_get", "handoff_set",
+                     "memory_supersede", "code_delegate", "models_list",
+                     "handoff_get", "handoff_set",
                      "questions_list", "question_add", "question_close"}
     for t in resp["result"]["tools"]:
         assert t["inputSchema"]["type"] == "object"
@@ -61,6 +62,73 @@ def test_context_tool(root, conn):
     resp = _call(conn, "tools/call",
                  {"name": "memory_context", "arguments": {"budget": 300}})
     assert "rate limit" in resp["result"]["content"][0]["text"]
+
+
+def test_code_delegate_returns_attributed_draft(conn, monkeypatch):
+    from memguard import llm
+
+    monkeypatch.setattr(
+        llm, "generate_code",
+        lambda task, context=None, model=None, cfg=None: ("cheap-model", "def foo(): ..."))
+    resp = _call(conn, "tools/call",
+                 {"name": "code_delegate", "arguments": {"task": "write foo()"}})
+    text = resp["result"]["content"][0]["text"]
+    assert resp["result"]["isError"] is False
+    assert "draft by cheap-model" in text
+    assert "def foo(): ..." in text
+
+
+def test_code_delegate_unavailable_is_not_an_error(conn, monkeypatch):
+    """No key -> instruct the agent to write the code itself, keep isError False."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    resp = _call(conn, "tools/call",
+                 {"name": "code_delegate", "arguments": {"task": "write foo()"}})
+    assert resp["result"]["isError"] is False
+    assert "unavailable" in resp["result"]["content"][0]["text"]
+
+
+def test_code_delegate_passes_model_override(conn, monkeypatch):
+    from memguard import llm
+
+    seen = {}
+
+    def fake_generate(task, context=None, model=None, cfg=None):
+        seen["model"] = model
+        return (model or "default", "ok")
+
+    monkeypatch.setattr(llm, "generate_code", fake_generate)
+    resp = _call(conn, "tools/call",
+                 {"name": "code_delegate",
+                  "arguments": {"task": "write foo()",
+                                "model": "poolside/laguna-m.1:free"}})
+    assert seen["model"] == "poolside/laguna-m.1:free"
+    assert "draft by poolside/laguna-m.1:free" in resp["result"]["content"][0]["text"]
+
+
+def test_models_list_renders_catalog(conn, monkeypatch):
+    from memguard import llm
+
+    monkeypatch.setattr(llm, "list_free_models",
+                        lambda cfg, refresh=False: [
+                            {"id": "a:free", "context": 100, "note": "coder"},
+                            {"id": "b:free", "context": 200, "note": "reasoner"}])
+    resp = _call(conn, "tools/call", {"name": "models_list", "arguments": {}})
+    text = resp["result"]["content"][0]["text"]
+    assert resp["result"]["isError"] is False
+    assert "a:free" in text and "reasoner" in text and "code_delegate" in text
+
+
+def test_models_list_unavailable_falls_back_to_default(conn, monkeypatch):
+    from memguard import llm
+
+    def boom(cfg, refresh=False):
+        raise llm.LLMError("offline")
+
+    monkeypatch.setattr(llm, "list_free_models", boom)
+    resp = _call(conn, "tools/call", {"name": "models_list", "arguments": {}})
+    assert resp["result"]["isError"] is False
+    assert "default model" in resp["result"]["content"][0]["text"]
 
 
 def test_unknown_tool_is_tool_error_not_crash(conn):

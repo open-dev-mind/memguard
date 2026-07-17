@@ -54,6 +54,13 @@ precompact:             # snapshot work state into the handoff before compaction
   enabled: true
 context:
   default_budget: 1500
+delegate:               # cheap-model code drafting via the code_delegate tool
+  enabled: true
+  provider: auto        # auto | openrouter | nvidia | none  (auto = first key found)
+  model: nvidia/nemotron-3-ultra-550b-a55b:free   # default; agent may pick per task
+  max_tokens: 8192
+  temperature: 0.2
+  models_ttl_h: 24      # cache lifetime of the free-model catalog (models_list)
 verify:                 # experimental (Claude only): flag claims not backed by a tool call
   enabled: false
 """
@@ -121,12 +128,23 @@ _WORKLOG_LINES = """\
 - Raise any unresolved concern or conflict with `question_add`; it stays
   surfaced until you `question_close` it. Do not silently drop open questions."""
 
+_DELEGATE_LINES = """\
+- Division of labor across models: YOU (the expensive model) plan, decide,
+  review and test; the WRITING of non-trivial code goes to a cheap model via
+  the `code_delegate` tool (self-contained task + the relevant existing code in
+  `context`). Check `models_list` once per session and pick the model per task
+  with the `model` argument — a coding model to write code, a stronger
+  reasoning model to review or draft tests. Review every draft before applying
+  — you own the result. If a tool answers "unavailable", write the code
+  yourself."""
+
 CLAUDE_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
 Persistent project memory via MCP tools (`memory_search`, `memory_add`,
 `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
+{_DELEGATE_LINES}
 - When compacting the conversation, the summary MUST preserve: the list of
   files modified this session, the exact commands used to build/test, and the
   current goal + next step (mirror them into `handoff_set` before compaction).
@@ -140,6 +158,7 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 `memory_add`, `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
+{_DELEGATE_LINES}
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
   hard constraint. There are no enforcement hooks in this CLI — YOU are the
   enforcement.
@@ -151,6 +170,7 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 `memory_add`, `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
+{_DELEGATE_LINES}
 - The server is registered globally, outside this project — pass `project_dir`
   (this project's absolute root path) with every memguard tool call.
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
