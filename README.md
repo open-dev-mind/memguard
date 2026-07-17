@@ -425,7 +425,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 257 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 283 testy, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -435,6 +435,37 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.4.2 — 2026-07-17
+Podział ról między modelami: drogi model planuje, robi review i testuje —
+pisanie kodu idzie do taniego modelu.
+
+- **Narzędzie MCP `code_delegate`** (CLI: `memguard delegate`) — jedno
+  wywołanie chat-completions do taniego modelu (domyślnie
+  `nvidia/nemotron-3-ultra-550b-a55b:free`) przez OpenRouter albo NVIDIA NIM,
+  bez SDK. Agent podaje samowystarczalny task + istotny kod w `context`,
+  dostaje draft z atrybucją modelu i nakazem review przed użyciem.
+- **Sekcja `delegate` w config.yaml** — `provider: auto` bierze pierwszego
+  dostawcę z ustawionym kluczem (`OPENROUTER_API_KEY`, potem
+  `NVIDIA_API_KEY`); sufiks `:free` (konwencja OpenRoutera) jest zdejmowany
+  przy wywołaniu NIM. Wyłączenie: `delegate.enabled: false`.
+- **Katalog darmowych modeli `models_list`** (CLI: `memguard models`) —
+  publiczny endpoint OpenRoutera `/api/v1/models` przefiltrowany do `:free`
+  i skompresowany do jednej linii na model (id, kontekst, pierwsze zdanie
+  opisu); cache w `~/.memguard/models_cache.json` z TTL `delegate.models_ttl_h`
+  (domyślnie 24 h), przy braku sieci serwowany nieświeży cache (fail-open).
+  Agent sam dobiera model per zadanie parametrem `model` w `code_delegate`
+  (model kodowy do pisania, mocniejszy reasoning do review/testów);
+  default z configu zostaje, gdy nic nie wybierze.
+- **Mandat w blokach MemGuard** (CLAUDE.md, GEMINI.md, `.clinerules`) —
+  „Division of labor": pisanie nietrywialnego kodu deleguj do
+  `code_delegate`, model dobieraj z `models_list`; brak klucza degraduje się
+  do zwykłej pracy (narzędzie odpowiada „unavailable — napisz sam", nigdy
+  nie blokuje).
+- **Bugfix `find_root`**: `~/.memguard` (magazyn user-scope) nie jest już
+  rozpoznawany jako root projektu — wcześniej dowolny katalog pod `$HOME`
+  bez własnego projektu rozwiązywał się na katalog domowy, gdy tylko
+  istniał user store lub cache modeli.
 
 ### 0.4.1 — 2026-07-15
 Ekonomia kontekstu ciąg dalszy — praktyki z przeglądu narzędzi/forów 2026,
