@@ -436,6 +436,19 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 ## Historia wersji
 
+### 0.4.3 — 2026-07-17
+Routing delegacji: model z katalogu zawsze na OpenRouter, NIM jako fallback.
+
+- **Model `:free` idzie najpierw na OpenRouter** niezależnie od
+  `delegate.provider` — katalog `models_list` jest OpenRouter-only, więc
+  kierowanie go na NIM kończyło się mylącym HTTP 404.
+- **NIM jako fallback dla modeli `nvidia/*`** (po zdjęciu `:free`) — łapie
+  niskie dzienne limity darmowej puli OpenRoutera (HTTP 429).
+- **Czytelne błędy**: model `:free` spoza `nvidia/*` bez `OPENROUTER_API_KEY`
+  dostaje wprost „OpenRouter-only" zamiast 404; gdy padną wszystkie próby,
+  błąd wylicza każdą z nich (`provider / model: przyczyna`).
+- Modele bez `:free` — zachowanie bez zmian (skonfigurowany provider).
+
 ### 0.4.2 — 2026-07-17
 Podział ról między modelami: drogi model planuje, robi review i testuje —
 pisanie kodu idzie do taniego modelu.

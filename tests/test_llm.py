@@ -86,12 +86,72 @@ def test_nvidia_strips_free_suffix(monkeypatch):
         seen.update(url=url, payload=payload)
         return {"choices": [{"message": {"content": "ok"}}]}
 
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
     monkeypatch.setattr(llm, "_http_post_json", fake_post)
     model, _ = llm.generate_code("write foo()", cfg=_cfg("nvidia"))
     assert model == "nvidia/nemotron-3-ultra-550b-a55b"
     assert seen["payload"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
     assert seen["url"].startswith("https://integrate.api.nvidia.com/")
+
+
+def test_free_model_routes_to_openrouter_despite_nvidia_provider(monkeypatch):
+    """A catalog (':free') model goes to OpenRouter even when the configured
+    provider is nvidia — the catalog is OpenRouter-only."""
+    seen = {}
+
+    def fake_post(url, payload, headers, timeout_s):
+        seen.update(url=url, payload=payload)
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(llm, "_http_post_json", fake_post)
+    model, _ = llm.generate_code("write foo()", cfg=_cfg("nvidia"))
+    assert seen["url"].startswith("https://openrouter.ai/")
+    assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+
+def test_free_model_falls_back_to_nim(monkeypatch):
+    """OpenRouter failure (e.g. free-tier 429) falls back to NIM for nvidia/*."""
+    calls = []
+
+    def fake_post(url, payload, headers, timeout_s):
+        calls.append((url, payload["model"]))
+        if url.startswith("https://openrouter.ai/"):
+            raise llm.LLMError("HTTP 429: rate-limited")
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(llm, "_http_post_json", fake_post)
+    model, text = llm.generate_code("write foo()", cfg=_cfg())
+    assert text == "ok"
+    assert model == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert calls == [
+        ("https://openrouter.ai/api/v1/chat/completions",
+         "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        ("https://integrate.api.nvidia.com/v1/chat/completions",
+         "nvidia/nemotron-3-ultra-550b-a55b"),
+    ]
+
+
+def test_free_model_without_openrouter_key_is_a_clear_error(monkeypatch):
+    """No NIM fallback for models NIM does not host — clear error instead of 404."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    with pytest.raises(llm.LLMError, match="OpenRouter-only"):
+        llm.generate_code("write foo()", model="qwen/qwen3-coder:free", cfg=_cfg())
+
+
+def test_all_attempts_fail_lists_every_error(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(llm, "_http_post_json",
+                        lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("HTTP 500")))
+    with pytest.raises(llm.LLMError,
+                       match=r"openrouter / .*HTTP 500; nvidia / .*HTTP 500"):
+        llm.generate_code("write foo()", cfg=_cfg())
 
 
 def test_model_override_beats_config(monkeypatch):
@@ -171,11 +231,12 @@ def test_list_free_models_no_cache_no_network_raises(tmp_path, monkeypatch):
 
 
 def test_http_error_names_provider_and_model(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     monkeypatch.setattr(llm, "_http_post_json",
-                        lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("HTTP 404")))
-    with pytest.raises(llm.LLMError, match=r"nvidia / .*: HTTP 404"):
+                        lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("HTTP 429")))
+    with pytest.raises(llm.LLMError,
+                       match=r"openrouter / qwen/qwen3-coder:free: HTTP 429"):
         llm.generate_code("write foo()", model="qwen/qwen3-coder:free", cfg=_cfg())
 
 

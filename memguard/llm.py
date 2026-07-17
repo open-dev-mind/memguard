@@ -144,6 +144,11 @@ def generate_code(task: str, *, context: Optional[str] = None,
     list_free_models(). Returns (model, text) so the caller can attribute the
     draft. Raises LLMError when delegation is unavailable or the call fails —
     callers fall back to writing the code themselves.
+
+    A ':free' model always routes to OpenRouter when its key is set — the
+    catalog is OpenRouter-only — with NIM as fallback for the nvidia/* models
+    it hosts (catches OpenRouter's low free-tier daily limits). Non-free
+    models go to the configured provider unchanged.
     """
     provider = resolve_provider(cfg)
     if provider == "none":
@@ -152,40 +157,61 @@ def generate_code(task: str, *, context: Optional[str] = None,
     if provider not in PROVIDERS:
         raise LLMError(f"unknown delegate provider '{provider}' "
                        f"(available: {', '.join(PROVIDERS)})")
-    url, env_var = PROVIDERS[provider]
-    key = os.environ.get(env_var)
-    if not key:
-        raise LLMError(f"{env_var} missing — set it in .env")
 
     dcfg = cfg["delegate"]
     model = model or dcfg.get("model", "nvidia/nemotron-3-ultra-550b-a55b:free")
-    if provider == "nvidia" and model.endswith(":free"):
-        model = model[: -len(":free")]  # ':free' is OpenRouter routing syntax, not NIM's
+
+    attempts: list[tuple[str, str]] = []
+    if model.endswith(":free"):
+        bare = model[: -len(":free")]  # ':free' is OpenRouter routing syntax, not NIM's
+        if os.environ.get("OPENROUTER_API_KEY"):
+            attempts.append(("openrouter", model))
+        if bare.startswith("nvidia/") and os.environ.get("NVIDIA_API_KEY"):
+            attempts.append(("nvidia", bare))
+        if not attempts:
+            if bare.startswith("nvidia/"):
+                raise LLMError("OPENROUTER_API_KEY and NVIDIA_API_KEY missing — "
+                               "set one in .env")
+            raise LLMError(f"OPENROUTER_API_KEY missing — catalog (':free') model "
+                           f"{model} is OpenRouter-only")
+    else:
+        _, env_var = PROVIDERS[provider]
+        if not os.environ.get(env_var):
+            raise LLMError(f"{env_var} missing — set it in .env")
+        attempts.append((provider, model))
 
     content = task if not context else f"{task}\n\n--- context ---\n{context}"
-    try:
-        data = _http_post_json(
-            url,
-            {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": _SYSTEM_PROMPT},
-                    {"role": "user", "content": content},
-                ],
-                "temperature": dcfg.get("temperature", 0.2),
-                "max_tokens": dcfg.get("max_tokens", 8192),
-            },
-            {"Authorization": f"Bearer {key}"},
-            float(dcfg.get("timeout_s", 180)),
-        )
-    except LLMError as exc:
-        # name the failing provider/model: "HTTP 404" alone sends the caller
-        # chasing the wrong endpoint (e.g. an OpenRouter-only model on NIM)
-        raise LLMError(f"{provider} / {model}: {exc}") from exc
-    try:
-        text = data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise LLMError(f"unexpected completion response: {exc}") from exc
-    if not text or not text.strip():
-        raise LLMError("empty completion")
-    return model, text
+    # each failure names its provider/model: "HTTP 404" alone sends the caller
+    # chasing the wrong endpoint (e.g. an OpenRouter-only model on NIM)
+    errors: list[str] = []
+    for prov, mod in attempts:
+        url, env_var = PROVIDERS[prov]
+        key = os.environ.get(env_var)
+        try:
+            data = _http_post_json(
+                url,
+                {
+                    "model": mod,
+                    "messages": [
+                        {"role": "system", "content": _SYSTEM_PROMPT},
+                        {"role": "user", "content": content},
+                    ],
+                    "temperature": dcfg.get("temperature", 0.2),
+                    "max_tokens": dcfg.get("max_tokens", 8192),
+                },
+                {"Authorization": f"Bearer {key}"},
+                float(dcfg.get("timeout_s", 180)),
+            )
+        except LLMError as exc:
+            errors.append(f"{prov} / {mod}: {exc}")
+            continue
+        try:
+            text = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            errors.append(f"{prov} / {mod}: unexpected completion response: {exc}")
+            continue
+        if not text or not text.strip():
+            errors.append(f"{prov} / {mod}: empty completion")
+            continue
+        return mod, text
+    raise LLMError("; ".join(errors))
