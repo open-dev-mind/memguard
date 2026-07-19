@@ -25,7 +25,7 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
 │    rules.yaml     ← twarde reguły (edytuj kiedy chcesz)      │
 │    config.yaml    ← budżety tokenów, embeddingi              │
 ├──────────────────────────────────────────────────────────────┤
-│  MCP (memory_search/add/context)  ←  Claude Code, Gemini,    │
+│  MCP (memory_query/add, consult)  ←  Claude Code, Gemini,    │
 │  hooki (recall, reguły, indeks)   ←  Codex, Antigravity, …   │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -84,15 +84,15 @@ na starcie sesji). **To wszystko.** Od teraz:
 - po każdym starcie sesji / `/clear` agent dostaje mikro-indeks pamięci (~250 tokenów),
 - każdy Twój prompt jest lokalnie dopasowywany do pamięci — trafienia doklejają się
   same (≤500 tokenów, cisza gdy nic nie pasuje),
-- agent ma narzędzia `memory_search` / `memory_add` / `memory_context` i instrukcję,
-  by zapisywać decyzje bez proszenia,
+- agent ma narzędzia `memory_query` / `memory_add` (oraz `consult`, `handoff`,
+  `questions`) i instrukcję, by zapisywać decyzje bez proszenia,
 - reguły z `.memguard/rules.yaml` są egzekwowane na każdym wywołaniu narzędzia.
 
 Przy pierwszym użyciu MCP Claude Code zapyta o zgodę na serwer `memguard` — zatwierdź.
 
 **Test w 30 sekund** (w sesji Claude Code):
 1. Napisz: *"Zapamiętaj: auth robimy przez JWT, nie sesje"* → agent zawoła `memory_add`.
-2. `/clear`, potem: *"jak robimy auth?"* → odpowiedź przyjdzie z pamięci (recall/`memory_search`).
+2. `/clear`, potem: *"jak robimy auth?"* → odpowiedź przyjdzie z pamięci (recall/`memory_query`).
 3. Poproś agenta o edycję `.env` → zobaczysz `MemGuard blocked this: rule 'protect-secrets'…`.
 
 ### 2. Antigravity / Gemini CLI — przez MCP
@@ -131,8 +131,8 @@ Cline czyta serwery MCP z **globalnego** pliku per-użytkownik, nie z projektu.
 - Cline ≥ 4: `~/.cline/data/settings/cline_mcp_settings.json`,
 - Cline ≤ 3.x: `<VS Code>/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`.
 
-Wpis dostaje `autoApprove` dla narzędzi tylko-do-odczytu (`memory_search`,
-`memory_context`); `memory_add` wymaga zatwierdzenia. Instrukcje projektowe
+Wpis dostaje `autoApprove` dla narzędzia tylko-do-odczytu (`memory_query`);
+`memory_add` wymaga zatwierdzenia. Instrukcje projektowe
 lądują w `.clinerules` (albo `.clinerules/memguard.md`, gdy masz katalog) —
 w tym wskazówka, by agent podawał `project_dir`, bo serwer globalny nie zna
 katalogu roboczego. Po init przeładuj okno VS Code. Gdy Cline nie jest
