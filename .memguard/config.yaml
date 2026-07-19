@@ -13,10 +13,16 @@ session_start:          # micro-index at session start (instead of a context dum
   top: 5
 context:
   default_budget: 1500
-delegate:               # cheap-model code drafting via the code_delegate tool
+consult:                # konsultacja panelowa (narzędzie consult / memguard consult)
   enabled: true
-  provider: auto        # auto | openrouter | nvidia | none  (auto = first key found)
-  model: nvidia/nemotron-3-ultra-550b-a55b:free   # default; agent may pick per task
-  models_ttl_h: 24      # cache lifetime of the free-model catalog (models_list)
+  panel:                # provider/model-id; płatne wpisy to Twoja decyzja, podjęta tutaj
+    - nvidia/deepseek-ai/deepseek-v4-flash
+    - nvidia/z-ai/glm-5.2
+    - nvidia/minimaxai/minimax-m2.7
+    - moonshot/kimi-k3            # płatny (KIMI_API_KEY); myśli ~3-4 min, najlepsze recenzje
+    - gemini/gemini-3.5-flash     # płatny (GEMINI_API_KEY); szybki
+  max_tokens: 4000
+  timeout_s: 480        # modele rozumujące potrafią myśleć minutami
+  models_ttl_h: 24      # cache katalogu modeli (memguard models)
 rules:
   allow_self_edit: false   # straż H1: rules.yaml/config.yaml edytuje człowiek

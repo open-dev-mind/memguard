@@ -6,7 +6,7 @@ Code keeps full session transcripts locally (`~/.claude/projects/<munged>/
 model-free offline pass can attribute each `<memguard-recall>` injection to
 its memory id and look for consumption signals later in the same session:
 
-  used = 2 — the agent called `memory_get` on that id (pointer followed);
+  used = 2 — the agent fetched that id (memory_query/memory_get pointer);
   used = 1 — assistant text overlaps the memory's distinctive tokens;
   used = 0 — injected, never consumed (the tokens were wasted).
 
@@ -125,7 +125,7 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
                 if block.get("type") == "text":
                     texts.append(block.get("text") or "")
                 elif (block.get("type") == "tool_use"
-                        and str(block.get("name", "")).endswith("memory_get")):
+                        and str(block.get("name", "")).endswith(("memory_get", "memory_query"))):
                     args = block.get("input") or {}
                     try:
                         mid = int(args.get("id"))
@@ -337,7 +337,7 @@ def format_summary(conn: sqlite3.Connection,
         lines.append("  used after injection:")
         for r in sorted(live, key=lambda r: -r["used_sessions"])[:5]:
             tag = "" if r["scope"] == "project" else "[user] "
-            how = "memory_get" if r["best_signal"] == 2 else "content overlap"
+            how = "fetched by id" if r["best_signal"] == 2 else "content overlap"
             lines.append(f"    {tag}#{r['memory_id']} in {r['used_sessions']}/"
                          f"{r['sessions']} session(s) ({how})")
     return "\n".join(lines)

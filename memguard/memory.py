@@ -30,7 +30,7 @@ _DEFAULT_NOOP_THRESHOLD = 0.97
 # Superseded rows stay in the DB for history but drop out of recall/context.
 _ACTIVE = "id NOT IN (SELECT supersedes_id FROM memories WHERE supersedes_id IS NOT NULL)"
 
-# `[[#12]]` in a memory's content links to memory #12; memory_context pulls
+# `[[#12]]` in a memory's content links to memory #12; the context digest pulls
 # those 1-hop neighbours in alongside a hit, within the token budget.
 _LINK_RE = re.compile(r"\[\[#(\d+)\]\]")
 

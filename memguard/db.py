@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS recall_log (
 
 -- WP6 ROI loop: per-session outcome of every recall injection, mined offline
 -- from Claude Code transcripts (roi.py). used: 0 = never consumed, 1 = content
--- overlap in assistant text, 2 = explicit memory_get. Aggregates over this
+-- overlap in assistant text, 2 = explicit fetch by id. Aggregates over this
 -- table demote memories that keep getting injected but never used.
 CREATE TABLE IF NOT EXISTS recall_roi (
     session_id   TEXT NOT NULL,

@@ -111,7 +111,7 @@ def test_cline_settings_merged_when_cline_installed(tmp_path):
     data = json.loads(path.read_text(encoding="utf-8"))
     entry = data["mcpServers"]["memguard"]
     assert entry["args"] == ["-m", "memguard", "serve"]
-    assert entry["autoApprove"] == ["memory_search", "memory_context"]
+    assert entry["autoApprove"] == ["memory_query"]
     before = path.read_text(encoding="utf-8")
     _init(tmp_path)
     assert path.read_text(encoding="utf-8") == before
@@ -244,7 +244,7 @@ def test_style_fable_lands_in_clinerules_too(tmp_path):
 def test_claude_md_block_carries_compaction_directive(tmp_path):
     bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
     text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
-    assert "When compacting" in text and "handoff_set" in text
+    assert "When compacting" in text and "handoff" in text
 
 
 def test_init_writes_research_agent_without_model(tmp_path):

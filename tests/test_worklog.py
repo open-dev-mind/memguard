@@ -127,8 +127,9 @@ def test_mcp_handoff_roundtrip(conn):
     _call(conn, "handoff_set", {"goal": "ship WP2", "next_step": "ship it"})
     txt = _call(conn, "handoff_get", {})["content"][0]["text"]
     assert "ship WP2" in txt and "Next: ship it" in txt
+    # merged `handoff` tool: no arguments means read, not an error
     empty = _call(conn, "handoff_set", {})
-    assert empty["isError"] is True
+    assert empty["isError"] is False and "ship WP2" in empty["content"][0]["text"]
 
 
 def test_mcp_questions_roundtrip(conn):

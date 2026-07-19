@@ -1,8 +1,7 @@
 <!-- MEMGUARD:START -->
 ## MemGuard (memory + rules)
-Persistent project memory via MCP tools (`memory_search`, `memory_add`,
-`memory_context`):
-- BEFORE starting any non-trivial task: `memory_search` (or `memory_context`) —
+Persistent project memory via MCP tools (`memory_query`, `memory_add`):
+- BEFORE starting any non-trivial task: `memory_query` —
   do not re-derive prior decisions or conventions from scratch.
 - SAVE with `memory_add` (one concise fact per call) the moment you:
   fix a non-obvious bug (save the root cause), choose a library/architecture
@@ -13,12 +12,12 @@ Persistent project memory via MCP tools (`memory_search`, `memory_add`,
 - BEFORE reporting a task finished: if you made any decision along the way,
   confirm it is saved (memory_add) — an unsaved decision is lost for the
   next session and for every other tool.
-- Work state lives in the handoff + open-questions tools, injected at every
-  session start: read them first (`handoff_get`, `questions_list`).
-- Before finishing a task or running low on context, call `handoff_set`
+- Work state lives in the `handoff` + `questions` tools, injected at every
+  session start: read them first.
+- Before finishing a task or running low on context, update the `handoff`
   (goal / progress / next step) so the next session continues, not restarts.
-- Raise any unresolved concern or conflict with `question_add`; it stays
-  surfaced until you `question_close` it. Do not silently drop open questions.
+- Raise any unresolved concern or conflict with `questions` (add); it stays
+  surfaced until closed. Do not silently drop open questions.
 - Before a big decision (design, architecture, a plan or diff worth a second
   opinion), fan it out with the `consult` tool: a self-contained question plus
   the relevant material in `context`. The configured panel answers into
@@ -28,7 +27,7 @@ Persistent project memory via MCP tools (`memory_search`, `memory_add`,
   proceed on your own judgment.
 - When compacting the conversation, the summary MUST preserve: the list of
   files modified this session, the exact commands used to build/test, and the
-  current goal + next step (mirror them into `handoff_set` before compaction).
+  current goal + next step (mirror them into the `handoff` tool before compaction).
 - Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
   is blocked, adjust the approach instead of retrying the same call.
 <!-- MEMGUARD:END -->

@@ -1,9 +1,10 @@
 """MCP server (stdio): the cross-CLI door into project memory.
 
-Any MCP-capable agent (Claude Code, Gemini CLI / Antigravity, Codex, …) gets
-three tools: memory_search, memory_add, memory_context. The tool descriptions
-double as standing instructions — this is what makes agents save and recall
-memory autonomously, without the developer asking.
+Any MCP-capable agent (Claude Code, Gemini CLI / Antigravity, Kimi Code, …)
+gets five tools: memory_query, memory_add, consult, handoff, questions. The
+tool descriptions double as standing instructions — this is what makes agents
+save and recall memory autonomously. Kept deliberately lean: the definitions
+ride into every session's context (~1.1k tokens; 2.5k before 0.7.0).
 
 Protocol: JSON-RPC 2.0, one JSON object per line over stdin/stdout. Only the
 tools capability is implemented — deliberately; a small server is a reliable
@@ -28,70 +29,58 @@ _CLIENT_NAME: Optional[str] = None
 
 _PROJECT_DIR_PROP = {
     "type": "string",
-    "description": (
-        "Absolute path to the project root (the directory containing .memguard). "
-        "Only needed when the server was not started inside the project, e.g. a "
-        "globally registered server."
-    ),
+    "description": "Project root path; only when the server runs outside the project.",
 }
 
 _READ_SCOPE_PROP = {
     "type": "string", "enum": ["both", "project", "user"], "default": "both",
-    "description": ("Which store to read: 'project' (this repo), 'user' (your ~/.memguard, "
-                    "shared across all projects), or 'both' (default)."),
+    "description": "'project' = this repo, 'user' = your cross-project ~/.memguard.",
 }
 
 _WRITE_SCOPE_PROP = {
     "type": "string", "enum": ["project", "user"], "default": "project",
-    "description": ("Where to store it: 'project' (this repo, shared with the team) or "
-                    "'user' (~/.memguard — your own convention/preference across all projects)."),
+    "description": "'project' = this repo (team-shared), 'user' = your ~/.memguard.",
 }
 
 TOOLS = [
     {
-        "name": "memory_search",
+        "name": "memory_query",
         "description": (
-            "Search this project's persistent memory (architecture decisions, conventions, "
-            "bugfixes, patterns). Use it BEFORE assuming anything about prior decisions or "
-            "when the user refers to earlier work."
+            "Read project memory (decisions, conventions, bugfixes). Search with "
+            "`query` BEFORE assuming anything about prior decisions; pass `id` to "
+            "fetch one memory verbatim (recall pointers look like '-> #12'); pass "
+            "neither for a token-budgeted digest."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "What to look for."},
-                "limit": {"type": "integer", "default": 5, "minimum": 1, "maximum": 25},
-                "type": {"type": "string", "enum": memory.MEMORY_TYPES,
-                         "description": "Optional filter by memory type."},
+                "query": {"type": "string"},
+                "id": {"type": "integer", "description": "Fetch this memory (beats query)."},
+                "limit": {"type": "integer", "default": 5},
+                "budget": {"type": "integer", "default": 1500,
+                           "description": "Digest token cap (no query/id)."},
                 "scope": _READ_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
-            "required": ["query"],
         },
     },
     {
         "name": "memory_add",
         "description": (
-            "Save a durable project memory. Call this whenever an architectural decision, "
-            "convention, non-obvious fix or user preference is established — one concise "
-            "fact per call. It persists across sessions and across AI tools."
+            "Save one durable fact the moment it is established: an architecture "
+            "decision (+why), a convention, a non-obvious bugfix root cause, a user "
+            "preference. Persists across sessions and AI tools. Do NOT save what "
+            "code or git history already shows. When a decision changes, pass "
+            "`supersedes` instead of piling up contradictions."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "content": {"type": "string", "description": "The fact to remember."},
+                "content": {"type": "string"},
                 "type": {"type": "string", "enum": memory.MEMORY_TYPES, "default": "decision"},
-                "tags": {"type": "string", "description": "Optional comma-separated tags."},
-                "supersedes": {
-                    "type": "integer",
-                    "description": ("Id of a memory this one replaces; the old one drops out of "
-                                    "recall. Use it when a decision changes rather than piling "
-                                    "up contradictory memories."),
-                },
-                "anchor": {
-                    "type": "string",
-                    "description": ("Optional: tie this memory to code so it can be flagged when "
-                                    "orphaned — a glob ('src/auth/*.py') or 'grep:PATTERN'."),
-                },
+                "tags": {"type": "string", "description": "Comma-separated."},
+                "supersedes": {"type": "integer",
+                               "description": "Id of the memory this replaces."},
                 "scope": _WRITE_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
@@ -99,168 +88,80 @@ TOOLS = [
         },
     },
     {
-        "name": "memory_get",
-        "description": (
-            "Fetch one memory's full text and metadata by id. Use it when automatic "
-            "recall shows a truncated pointer like '-> memory_get(12)', or when you "
-            "need the exact wording of a memory found earlier."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "id": {"type": "integer", "description": "The memory id (e.g. from #12)."},
-                "scope": {
-                    "type": "string", "enum": ["project", "user"], "default": "project",
-                    "description": "Which store the id lives in (ids are per-store).",
-                },
-                "project_dir": _PROJECT_DIR_PROP,
-            },
-            "required": ["id"],
-        },
-    },
-    {
-        "name": "memory_supersede",
-        "description": (
-            "Mark that memory #new_id replaces #old_id, so the outdated one drops out of "
-            "recall while staying in history. Use it when a prior decision changes."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "new_id": {"type": "integer", "description": "The memory that stays."},
-                "old_id": {"type": "integer", "description": "The memory it replaces."},
-                "scope": _WRITE_SCOPE_PROP,
-                "project_dir": _PROJECT_DIR_PROP,
-            },
-            "required": ["new_id", "old_id"],
-        },
-    },
-    {
-        "name": "memory_context",
-        "description": (
-            "Get a token-budgeted block of the most relevant project memories "
-            "(optionally focused by a query). Links written as [[#12]] pull that memory "
-            "in as a neighbour. Use when you need broad context cheaply."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string"},
-                "budget": {"type": "integer", "default": 1500, "minimum": 100},
-                "scope": _READ_SCOPE_PROP,
-                "project_dir": _PROJECT_DIR_PROP,
-            },
-        },
-    },
-    {
         "name": "consult",
         "description": (
-            "Fan one question out to the project's configured model panel and get "
-            "independent written opinions back as files. Use it before big decisions "
-            "(design, architecture, review of a plan or diff) — NOT for writing code. "
-            "Give a self-contained question and paste the relevant material into "
-            "`context`; the panel sees nothing else. Answers land in "
-            ".memguard/consults/; read the files you need and do the synthesis "
-            "yourself — you own the conclusion."
+            "Before a big decision (design, architecture, plan/diff review — NOT "
+            "code writing): fan a self-contained question + `context` material out "
+            "to the configured model panel. Answers land as files in "
+            ".memguard/consults/; read what you need and synthesize yourself."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "question": {
-                    "type": "string",
-                    "description": ("Self-contained question: what is being decided, "
-                                    "what feedback is wanted."),
-                },
-                "context": {
-                    "type": "string",
-                    "description": ("Relevant material pasted verbatim "
-                                    "(design notes, diff, code)."),
-                },
-                "panel": {
-                    "type": "array", "items": {"type": "string"},
-                    "description": ("Override the configured consult.panel for this "
-                                    "call (entries: provider/model-id)."),
-                },
+                "question": {"type": "string"},
+                "context": {"type": "string", "description": "Material pasted verbatim."},
+                "panel": {"type": "array", "items": {"type": "string"},
+                          "description": "Override consult.panel (provider/model-id)."},
                 "project_dir": _PROJECT_DIR_PROP,
             },
             "required": ["question"],
         },
     },
     {
-        "name": "handoff_get",
+        "name": "handoff",
         "description": (
-            "Read this project's work handoff (goal / progress / next step) left by the "
-            "previous session. Check it at the start of a task to continue instead of restarting."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"project_dir": _PROJECT_DIR_PROP},
-        },
-    },
-    {
-        "name": "handoff_set",
-        "description": (
-            "Update the work handoff so the next session (or another AI tool) picks up where "
-            "you left off. Call it before finishing a task or before context runs out. Any "
-            "omitted field keeps its previous value — set just `next_step` for a quick update."
+            "The project's work handoff (goal / progress / next step), shared across "
+            "sessions and AI tools. No arguments = read it — do that when starting "
+            "work, to continue instead of restarting. Pass any field to update; "
+            "omitted fields keep their value. Update it before finishing a task or "
+            "when context runs low."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "goal": {"type": "string", "description": "What we are trying to achieve."},
-                "progress": {"type": "string", "description": "Where things stand now."},
-                "next_step": {"type": "string", "description": "The next concrete step."},
+                "goal": {"type": "string"},
+                "progress": {"type": "string"},
+                "next_step": {"type": "string"},
                 "project_dir": _PROJECT_DIR_PROP,
             },
         },
     },
     {
-        "name": "questions_list",
+        "name": "questions",
         "description": (
-            "List this project's OPEN questions — conflicts or concerns raised earlier that "
-            "are not yet decided. Review them in every status report; they do not disappear "
-            "on their own."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {"project_dir": _PROJECT_DIR_PROP},
-        },
-    },
-    {
-        "name": "question_add",
-        "description": (
-            "Record an open question — an unresolved decision, a concern, a conflict between "
-            "instructions and reality. It stays surfaced every session until closed explicitly, "
-            "so it cannot be silently dropped."
+            "Open questions — unresolved decisions, concerns, instruction/reality "
+            "conflicts. They stay surfaced every session until closed; never drop a "
+            "concern silently. No arguments = list them; `add` opens one; `close` "
+            "closes one by id."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "question": {"type": "string", "description": "The unresolved question."},
+                "add": {"type": "string", "description": "The unresolved question."},
+                "close": {"type": "integer", "description": "Question id to close."},
                 "project_dir": _PROJECT_DIR_PROP,
             },
-            "required": ["question"],
-        },
-    },
-    {
-        "name": "question_close",
-        "description": (
-            "Close an open question by its id once it has been decided or resolved."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "id": {"type": "integer", "description": "The question id from questions_list."},
-                "project_dir": _PROJECT_DIR_PROP,
-            },
-            "required": ["id"],
         },
     },
 ]
 
+# Old tool names stay callable (clients registered before the 0.7.0 surface
+# compression, historical transcripts) — aliases cost zero context tokens
+# because they are not listed in TOOLS.
+_LEGACY_ALIASES = {
+    "memory_search": "memory_query",
+    "memory_get": "memory_query",
+    "memory_context": "memory_query",
+    "handoff_get": "handoff",
+    "handoff_set": "handoff",
+    "questions_list": "questions",
+    "question_add": "questions",
+    "question_close": "questions",
+}
+
 _INSTRUCTIONS = (
     "memguard is this project's persistent memory. Search before assuming "
-    "(memory_search); save every durable decision/convention as you make it "
+    "(memory_query); save every durable decision/convention as you make it "
     "(memory_add). Memories are shared by all AI tools working on this project."
 )
 
@@ -328,27 +229,89 @@ def _call_tool(name: str, args: dict, conn=None) -> dict:
             conn.close()
 
 
+def _op_search(args: dict, conn, cfg: dict) -> dict:
+    scope = args.get("scope", "both")
+    limit = int(args.get("limit", 5))
+    rows: list[dict] = []
+    if scope in ("project", "both"):
+        rows += _tag(memory.search(conn, args["query"], limit=limit,
+                                   mtype=args.get("type"), cfg=cfg), "project")
+    if scope in ("user", "both"):
+        urows = _with_user(lambda uc: _tag(
+            memory.search(uc, args["query"], limit=limit,
+                          mtype=args.get("type"), cfg=cfg), "user"))
+        if urows:
+            rows += urows
+    if not rows:
+        return _text_result("No matching memories.")
+    lines = []
+    for r in rows:
+        tag = "" if r["scope"] == "project" else "[user] "
+        lines.append(f"- {tag}[{r['type']}] (#{r['id']}) " + " ".join(r["content"].split()))
+    return _text_result("\n".join(lines))
+
+
+def _op_get(args: dict, conn) -> dict:
+    scope = args.get("scope", "project")
+    if scope == "both":  # ids are per-store; default to the project store
+        scope = "project"
+    target, close = (scopes.user_conn(), True) if scope == "user" else (conn, False)
+    if target is None:
+        return _text_result("No user memory store yet.", is_error=True)
+    try:
+        row = memory.get_memory(target, int(args["id"]))
+        if row is None:
+            return _text_result(f"No memory #{args['id']} in the {scope} store.",
+                                is_error=True)
+        memory.touch(target, [row["id"]])
+        newer = memory.superseded_by(target, row["id"])
+    finally:
+        if close:
+            target.close()
+    parts = [f"#{row['id']} [{row['type']}] (added {row['created_at']}"
+             + (f", by {row['source_tool']}" if row["source_tool"] else "") + ")"]
+    if newer is not None:
+        parts.append(f"SUPERSEDED by #{newer} — fetch that one; this is history.")
+    parts.append(row["content"])
+    if row["tags"]:
+        parts.append(f"tags: {row['tags']}")
+    if row["anchor"]:
+        parts.append(f"anchor: {row['anchor']}")
+    return _text_result("\n".join(parts))
+
+
+def _op_digest(args: dict, conn, cfg: dict) -> dict:
+    scope = args.get("scope", "both")
+    budget = int(args.get("budget", 1500))
+    blocks: list[str] = []
+    if scope in ("project", "both"):
+        b = memory.build_context(conn, budget=budget, query=args.get("query"),
+                                 cfg=cfg, header="# Project memory")
+        if b:
+            blocks.append(b)
+    if scope in ("user", "both"):
+        b = _with_user(lambda uc: memory.build_context(
+            uc, budget=budget, query=args.get("query"), cfg=cfg, header="# User memory"))
+        if b:
+            blocks.append(b)
+    return _text_result("\n\n".join(blocks) or "Memory is empty.")
+
+
 def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
-    if name == "memory_search":
-        scope = args.get("scope", "both")
-        limit = int(args.get("limit", 5))
-        rows: list[dict] = []
-        if scope in ("project", "both"):
-            rows += _tag(memory.search(conn, args["query"], limit=limit,
-                                       mtype=args.get("type"), cfg=cfg), "project")
-        if scope in ("user", "both"):
-            urows = _with_user(lambda uc: _tag(
-                memory.search(uc, args["query"], limit=limit,
-                              mtype=args.get("type"), cfg=cfg), "user"))
-            if urows:
-                rows += urows
-        if not rows:
-            return _text_result("No matching memories.")
-        lines = []
-        for r in rows:
-            tag = "" if r["scope"] == "project" else "[user] "
-            lines.append(f"- {tag}[{r['type']}] (#{r['id']}) " + " ".join(r["content"].split()))
-        return _text_result("\n".join(lines))
+    original = name
+    name = _LEGACY_ALIASES.get(name, name)
+    if original == "question_add":
+        args = {**args, "add": args.get("question")}
+    elif original == "question_close":
+        args = {**args, "close": args.get("id")}
+    if name == "memory_query":
+        if original == "memory_context":  # legacy: query focuses the digest
+            return _op_digest(args, conn, cfg)
+        if args.get("id") is not None:
+            return _op_get(args, conn)
+        if args.get("query"):
+            return _op_search(args, conn, cfg)
+        return _op_digest(args, conn, cfg)
     if name == "memory_add":
         scope = args.get("scope", "project")
         target, close = (scopes.user_conn(create=True), True) if scope == "user" else (conn, False)
@@ -378,35 +341,10 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
         hint = ""
         if near:
             row, score = near[0]
-            hint = (f" Note: {int(score * 100)}% similar to #{row['id']}; if this replaces it, "
-                    f"call memory_supersede(new_id={rowid}, old_id={row['id']}, scope={scope}).")
+            hint = (f" Note: {int(score * 100)}% similar to #{row['id']}; if this replaces "
+                    f"it, run `memguard supersede {rowid} {row['id']}` (CLI).")
         return _text_result(f"Saved memory #{rowid}{where}{note}.{suffix}{hint}")
-    if name == "memory_get":
-        scope = args.get("scope", "project")
-        target, close = (scopes.user_conn(), True) if scope == "user" else (conn, False)
-        if target is None:
-            return _text_result("No user memory store yet.", is_error=True)
-        try:
-            row = memory.get_memory(target, int(args["id"]))
-            if row is None:
-                return _text_result(f"No memory #{args['id']} in the {scope} store.",
-                                    is_error=True)
-            memory.touch(target, [row["id"]])
-            newer = memory.superseded_by(target, row["id"])
-        finally:
-            if close:
-                target.close()
-        parts = [f"#{row['id']} [{row['type']}] (added {row['created_at']}"
-                 + (f", by {row['source_tool']}" if row["source_tool"] else "") + ")"]
-        if newer is not None:
-            parts.append(f"SUPERSEDED by #{newer} — fetch that one; this is history.")
-        parts.append(row["content"])
-        if row["tags"]:
-            parts.append(f"tags: {row['tags']}")
-        if row["anchor"]:
-            parts.append(f"anchor: {row['anchor']}")
-        return _text_result("\n".join(parts))
-    if name == "memory_supersede":
+    if name == "memory_supersede":  # legacy surface, kept callable but unlisted
         scope = args.get("scope", "project")
         target, close = (scopes.user_conn(), True) if scope == "user" else (conn, False)
         if target is None:
@@ -418,21 +356,6 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
                 target.close()
         return _text_result(f"#{args['new_id']} now supersedes #{args['old_id']} "
                             "(the old memory drops out of recall).")
-    if name == "memory_context":
-        scope = args.get("scope", "both")
-        budget = int(args.get("budget", 1500))
-        blocks: list[str] = []
-        if scope in ("project", "both"):
-            b = memory.build_context(conn, budget=budget, query=args.get("query"),
-                                     cfg=cfg, header="# Project memory")
-            if b:
-                blocks.append(b)
-        if scope in ("user", "both"):
-            b = _with_user(lambda uc: memory.build_context(
-                uc, budget=budget, query=args.get("query"), cfg=cfg, header="# User memory"))
-            if b:
-                blocks.append(b)
-        return _text_result("\n\n".join(blocks) or "Memory is empty.")
     if name == "consult":
         import datetime  # noqa: PLC0415
 
@@ -458,7 +381,11 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
             f"Consulted {len(results)} model(s), {ok} answered -> {out_dir}\n"
             + "\n".join(lines)
             + "\nRead the answer files you need; the synthesis is yours.")
-    if name == "handoff_get":
+    if name == "handoff":
+        if any(args.get(k) for k in ("goal", "progress", "next_step")):
+            worklog.set_handoff(conn, goal=args.get("goal"), progress=args.get("progress"),
+                                next_step=args.get("next_step"))
+            return _text_result("Handoff updated.")
         row = worklog.get_handoff(conn)
         if row is None:
             return _text_result("No handoff set.")
@@ -467,26 +394,20 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
             if row[key]:
                 parts.append(f"  {label}: {' '.join(row[key].split())}")
         return _text_result("\n".join(parts))
-    if name == "handoff_set":
-        if not any(args.get(k) for k in ("goal", "progress", "next_step")):
-            return _text_result("Provide at least one of goal / progress / next_step.",
-                                is_error=True)
-        worklog.set_handoff(conn, goal=args.get("goal"), progress=args.get("progress"),
-                            next_step=args.get("next_step"))
-        return _text_result("Handoff updated.")
-    if name == "questions_list":
+    if name == "questions":
+        if args.get("add"):
+            qid = worklog.add_question(conn, args["add"])
+            return _text_result(f"Opened question #{qid}.")
+        if args.get("close") is not None:
+            qid = int(args["close"])
+            closed = worklog.close_question(conn, qid)
+            return _text_result(f"Closed question #{qid}." if closed
+                                else f"No open question #{qid}.", is_error=not closed)
         rows = worklog.list_questions(conn)
         if not rows:
             return _text_result("No open questions.")
         return _text_result("\n".join(
             f"- #{r['id']} " + " ".join(r["question"].split()) for r in rows))
-    if name == "question_add":
-        qid = worklog.add_question(conn, args["question"])
-        return _text_result(f"Opened question #{qid}.")
-    if name == "question_close":
-        ok = worklog.close_question(conn, int(args["id"]))
-        return _text_result(f"Closed question #{args['id']}." if ok
-                            else f"No open question #{args['id']}.", is_error=not ok)
     return _text_result(f"Unknown tool '{name}'.", is_error=True)
 
 

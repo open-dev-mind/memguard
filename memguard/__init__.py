@@ -8,4 +8,4 @@ Layer 2 (rules): declarative `rules.yaml` enforced by deterministic hooks —
 critical rules stop depending on the model remembering them at all.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

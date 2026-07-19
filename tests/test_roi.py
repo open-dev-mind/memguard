@@ -157,7 +157,7 @@ def test_format_summary_lists_dead_and_used(conn, cfg):
     _seed_roi(conn, 2, 3, used=2, tokens=15)
     text = roi.format_summary(conn)
     assert "never used" in text and "#1" in text and "~100 tokens" in text
-    assert "memory_get" in text and "#2 in 3/3" in text
+    assert "fetched by id" in text and "#2 in 3/3" in text
 
 
 def test_format_summary_empty(conn):

@@ -57,7 +57,7 @@ def session_index(root: Optional[Path], payload: dict) -> str:
     """Micro-index injected at session start: counts + top hooks, ~250 tokens.
 
     Deliberately NOT the whole memory — the agent pulls details on demand via
-    the `memory_search` MCP tool. That is the token economy.
+    the `memory_query` MCP tool. That is the token economy.
     """
     cfg = load_config(root)
     if not cfg["session_start"].get("enabled", True):
@@ -75,7 +75,7 @@ def session_index(root: Optional[Path], payload: dict) -> str:
         types = ", ".join(f"{k}: {v}" for k, v in st["by_type"].items())
         lines = [
             f"<memguard>This project has {st['total']} persistent memories ({types}).",
-            "Search them with the `memory_search` MCP tool (or `memguard search`) "
+            "Search them with the `memory_query` MCP tool (or `memguard search`) "
             "before assuming; save new decisions with `memory_add`. Recent/most used:",
         ]
         used = sum(count_tokens(ln) for ln in lines)
@@ -116,7 +116,7 @@ def worklog_index(root: Optional[Path], payload: dict) -> str:
 
 
 # Pointer style: a memory short enough to inject whole costs less than a
-# pointer + a memory_get round-trip; longer ones get a snippet + fetch hint.
+# pointer + a fetch-by-id round-trip; longer ones get a snippet + fetch hint.
 _INLINE_MAX_CHARS = 160
 _SNIPPET_CHARS = 100
 
@@ -127,8 +127,8 @@ def _recall_line(row: dict, style: str) -> str:
     head = f"- {tag}#{row['id']} [{row['type']}] "
     if style != "pointer" or len(content) <= _INLINE_MAX_CHARS:
         return head + content
-    hint = (f"memory_get({row['id']})" if row["scope"] == "project"
-            else f"memory_get({row['id']}, scope='user')")
+    hint = (f"memory_query({row['id']})" if row["scope"] == "project"
+            else f"memory_query({row['id']}, scope='user')")
     return head + content[:_SNIPPET_CHARS].rstrip() + f"... -> {hint}"
 
 
@@ -141,7 +141,7 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
       * vector mode (default when an embedding provider is configured) only
         injects hits above `recall.min_score` — weak matches mean silence;
       * pointer style injects id + snippet, the agent pulls full text on
-        demand via the `memory_get` MCP tool;
+        demand via the `memory_query` MCP tool;
       * session dedup never injects the same memory twice into one session.
 
     Without embeddings this degrades to the local FTS recall (mode: auto),
@@ -261,7 +261,7 @@ def clear_nudge(root: Optional[Path], payload: dict) -> str:
         conn.close()
     return (f"<memguard-nudge>This session's context is large (transcript "
             f"~{size_mb:.0f} MB). Make sure the handoff is current "
-            f"(handoff_set), then suggest the user run /clear once the "
+            f"(handoff tool), then suggest the user run /clear once the "
             f"current task wraps up - the handoff survives it.</memguard-nudge>")
 
 

@@ -62,7 +62,7 @@ def test_session_start_micro_index(root, conn, cfg):
     _seed(conn, cfg, "we use postgres", "endpoints return json")
     code, out, _err = handle_hook("session-start", {"cwd": str(root)})
     assert code == 0
-    assert "memory_search" in out and "postgres" in out
+    assert "memory_query" in out and "postgres" in out
     from memguard.tokens import count_tokens
     assert count_tokens(out) < 300  # micro-index, not a dump
 
@@ -105,7 +105,7 @@ def test_recall_pointer_style_shrinks_oversized_memory(root, conn, cfg):
     _seed(conn, cfg, long)
     code, out, _err = handle_hook(
         "user-prompt-submit", {"cwd": str(root), "prompt": "budget test please"})
-    assert code == 0 and "-> memory_get(1)" in out
+    assert code == 0 and "-> memory_query(1)" in out
     assert count_tokens(out) < 120  # a pointer, not the 4000-char dump
 
 

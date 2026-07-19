@@ -496,6 +496,27 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 ## Historia wersji
 
+### 0.7.0 — 2026-07-19
+Kompresja podatku tokenowego MCP: 11 narzędzi → 5, opisy odchudzone.
+
+- **Powierzchnia MCP zmierzona i ścięta z ~2 260 do ~954 tokenów** (−58%)
+  stałego narzutu w każdej sesji każdego klienta — definicje narzędzi jadą do
+  kontekstu zawsze, więc to była największa pojedyncza pozycja kosztowa
+  (zidentyfikowana w ankiecie modeli, potwierdzona pomiarem).
+- **Scalenia**: `memory_query` (search + get po id + budżetowany digest — id
+  wygrywa z query, brak obu = digest), `handoff` (bez argumentów czyta,
+  z argumentami aktualizuje), `questions` (bez argumentów lista, `add` otwiera,
+  `close` zamyka). `memory_add` i `consult` zostają, z gęstszymi opisami.
+  `memory_supersede` znika z listy (zapis z `supersedes` zostaje; łączenie po
+  fakcie: CLI `memguard supersede`).
+- **Stare nazwy działają dalej** jako niewidoczne aliasy w dispatcherze
+  (klienci ze starymi rejestracjami, stare transkrypty) — aliasy nie kosztują
+  tokenów, bo nie są listowane.
+- **Walidacja**: `memguard bench` (tryb wektorowy) przed i po — identyczne
+  100% hit-rate / MRR 1.00; ścieżka recallu nietknięta. Wskaźniki recallu
+  (`-> memory_query(12)`), ROI, verify i bloki instrukcji przestawione na
+  nowe nazwy; ROI liczy też historyczne `memory_get` ze starych transkryptów.
+
 ### 0.6.0 — 2026-07-19
 Delegacja kodu ustępuje konsultacji panelowej (wniosek z ankiety 6 modeli).
 

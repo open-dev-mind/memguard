@@ -39,7 +39,7 @@ recall:                 # automatic per-prompt memory injection
   enabled: true
   mode: auto            # auto = vector recall when embeddings work, else local FTS
   min_score: 0.35       # vector gate: below this -> silence (tune: bench --calibrate)
-  style: pointer        # pointer = id + snippet, agent pulls full text via memory_get
+  style: pointer        # pointer = id + snippet, agent pulls full text via memory_query
   dedup: true           # never inject the same memory twice into one session
   budget_tokens: 500
   limit: 3
@@ -125,7 +125,7 @@ rules:
 """
 
 _MEMORY_USAGE_LINES = """\
-- BEFORE starting any non-trivial task: `memory_search` (or `memory_context`) —
+- BEFORE starting any non-trivial task: `memory_query` —
   do not re-derive prior decisions or conventions from scratch.
 - SAVE with `memory_add` (one concise fact per call) the moment you:
   fix a non-obvious bug (save the root cause), choose a library/architecture
@@ -138,12 +138,12 @@ _MEMORY_USAGE_LINES = """\
   next session and for every other tool."""
 
 _WORKLOG_LINES = """\
-- Work state lives in the handoff + open-questions tools, injected at every
-  session start: read them first (`handoff_get`, `questions_list`).
-- Before finishing a task or running low on context, call `handoff_set`
+- Work state lives in the `handoff` + `questions` tools, injected at every
+  session start: read them first.
+- Before finishing a task or running low on context, update the `handoff`
   (goal / progress / next step) so the next session continues, not restarts.
-- Raise any unresolved concern or conflict with `question_add`; it stays
-  surfaced until you `question_close` it. Do not silently drop open questions."""
+- Raise any unresolved concern or conflict with `questions` (add); it stays
+  surfaced until closed. Do not silently drop open questions."""
 
 _CONSULT_LINES = """\
 - Before a big decision (design, architecture, a plan or diff worth a second
@@ -156,22 +156,21 @@ _CONSULT_LINES = """\
 
 CLAUDE_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
-Persistent project memory via MCP tools (`memory_search`, `memory_add`,
-`memory_context`):
+Persistent project memory via MCP tools (`memory_query`, `memory_add`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
 {_CONSULT_LINES}
 - When compacting the conversation, the summary MUST preserve: the list of
   files modified this session, the exact commands used to build/test, and the
-  current goal + next step (mirror them into `handoff_set` before compaction).
+  current goal + next step (mirror them into the `handoff` tool before compaction).
 - Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
   is blocked, adjust the approach instead of retrying the same call.
 {MG_END}"""
 
 GEMINI_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
-Persistent project memory via the `memguard` MCP server (`memory_search`,
-`memory_add`, `memory_context`):
+Persistent project memory via the `memguard` MCP server (`memory_query`,
+`memory_add`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
 {_CONSULT_LINES}
@@ -182,8 +181,8 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 
 CLINE_RULES_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
-Persistent project memory via the `memguard` MCP server (`memory_search`,
-`memory_add`, `memory_context`):
+Persistent project memory via the `memguard` MCP server (`memory_query`,
+`memory_add`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
 {_CONSULT_LINES}
@@ -199,8 +198,8 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 # the usual `mcp__memguard__*`, hooks may or may not be registered.
 AGENTS_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
-Persistent project memory via the `memguard` MCP server (`memory_search`,
-`memory_add`, `memory_context`):
+Persistent project memory via the `memguard` MCP server (`memory_query`,
+`memory_add`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
 {_CONSULT_LINES}
@@ -445,7 +444,7 @@ def _merge_cline_settings(home: Path, echo: Callable[[str], None]) -> None:
         servers["memguard"] = {
             "command": sys.executable, "args": ["-m", "memguard", "serve"],
             "disabled": False,
-            "autoApprove": ["memory_search", "memory_context"],
+            "autoApprove": ["memory_query"],
         }
         _dump_json(path, data)
         echo(f"  merge  {path} (+ memguard MCP server)")

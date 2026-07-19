@@ -41,7 +41,7 @@ _CATEGORIES = {
             r"\bhandoff\b[^.]{0,25}\b(updated|saved|set)\b|"
             r"\bhandoff_set\b|zaktualizowa\w*[^.]{0,20}handoff",
             re.IGNORECASE),
-        "tool_suffix": "handoff_set",
+        "tool_suffix": ("handoff_set", "handoff"),
         "bash": re.compile(r"memguard\s+handoff\b"),
     },
     "an open question": {
@@ -49,7 +49,7 @@ _CATEGORIES = {
             r"\b(opened|added|logged|recorded)\b[^.]{0,30}\bquestion|"
             r"\bquestion_add\b|otwar\w*[^.]{0,20}pytani",
             re.IGNORECASE),
-        "tool_suffix": "question_add",
+        "tool_suffix": ("question_add", "questions"),
         "bash": re.compile(r"memguard\s+questions\s+add\b"),
     },
 }
@@ -105,7 +105,9 @@ def _last_turn(transcript_path: str) -> Optional[tuple[str, list[dict]]]:
     return "\n".join(text_parts), tools
 
 
-def _tool_ran(tools: list[dict], suffix: str, bash_rx: re.Pattern) -> bool:
+def _tool_ran(tools: list[dict], suffix, bash_rx: re.Pattern) -> bool:
+    """*suffix* is a str or tuple of str — the 0.7.0 tool merge renamed
+    handoff_set/question_add, and old transcripts still carry old names."""
     for t in tools:
         name = t.get("name") or ""
         if name.endswith(suffix):
@@ -142,5 +144,5 @@ def verify_claims(payload: dict, cfg: dict) -> Optional[str]:
         return None
     claims = ", ".join(missing)
     return (f"your reply says you updated {claims}, but no matching tool call "
-            f"ran this turn. Either make the call now (memory_add / handoff_set / "
-            f"question_add) or correct the reply so it does not claim it.")
+            f"ran this turn. Either make the call now (memory_add / handoff / "
+            f"questions) or correct the reply so it does not claim it.")

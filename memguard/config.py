@@ -37,7 +37,7 @@ DEFAULTS: dict[str, Any] = {
         "min_score": 0.35,      # vector mode: cosine gate, calibrated for
                                 # nv-embedqa-e5-v5; tune per project with
                                 # `memguard bench <probe> --calibrate`
-        "style": "pointer",     # pointer = id + snippet (fetch via memory_get) | full
+        "style": "pointer",     # pointer = id + snippet (fetch via memory_query) | full
         "dedup": True,          # skip memories already injected this session
         "budget_tokens": 500,
         "limit": 3,
