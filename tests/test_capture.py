@@ -77,3 +77,40 @@ def test_expire_stale_default_rejects(root, conn):
     assert capture.expire_stale(conn) == 1
     rows = capture.open_candidates(conn)
     assert len(rows) == 1 and rows[0]["content"] == "fresh candidate"
+
+
+def test_vector_gate_drops_paraphrase_of_saved_fact(root, conn, monkeypatch):
+    """Word Jaccard misses reworded facts; the embedding gate catches them."""
+    from memguard import memory as memory_mod
+    monkeypatch.setattr(memory_mod, "embed_texts", lambda t, **k: [[1.0, 0.0]])
+    mem.add_memory(conn, "storage engine: SQLite, chosen for reliability",
+                   "decision", cfg=_CFG)
+    _write_transcript(root, [
+        _assistant("We decided to use SQLite for storage because it is boring "
+                   "and reliable."),                       # paraphrase -> vec [1,0]
+        _assistant("We decided to use pytest for the entire testing story."),
+    ])
+
+    def fake_embed(texts, **kw):
+        return [[1.0, 0.0] if "SQLite" in t else [0.0, 1.0] for t in texts]
+
+    monkeypatch.setattr(capture, "embed_texts", fake_embed)
+    assert capture.scan(conn, root) == 1
+    rows = capture.open_candidates(conn)
+    assert len(rows) == 1 and "pytest" in rows[0]["content"]
+
+
+def test_vector_gate_failure_falls_back_to_jaccard_only(root, conn, monkeypatch):
+    from memguard.embed import EmbedError
+    monkeypatch.setattr(capture, "embed_texts",
+                        lambda *a, **k: (_ for _ in ()).throw(EmbedError("down")))
+    _write_transcript(root, [_assistant(
+        "We decided to use SQLite for storage because it is boring and reliable.")])
+    assert capture.scan(conn, root) == 1
+
+
+def test_vector_gate_skipped_without_provider(root, conn, monkeypatch):
+    monkeypatch.setattr(capture, "embed_texts", lambda *a, **k: None)
+    _write_transcript(root, [_assistant(
+        "We decided to use SQLite for storage because it is boring and reliable.")])
+    assert capture.scan(conn, root) == 1

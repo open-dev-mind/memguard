@@ -26,6 +26,16 @@ _DEFAULT_SUPERSEDE_THRESHOLD = 0.9
 # the insert instead of piling up near-identical rows that recall then dedups.
 _DEFAULT_NOOP_THRESHOLD = 0.97
 
+# nv-embedqa-e5-v5 rejects inputs over 512 tokens (HTTP 400) — one long memory
+# used to abort a whole reembed run and long memories could never get vectors
+# at all. Polish + markdown runs ~2 chars/token, so 1000 chars stays safe, and a memory's head
+# carries its subject, so the truncated vector still lands recall correctly.
+_EMBED_MAX_CHARS = 1000
+
+
+def _passage(content: str) -> str:
+    return content[:_EMBED_MAX_CHARS]
+
 # A memory is "superseded" once another row points at it via supersedes_id.
 # Superseded rows stay in the DB for history but drop out of recall/context.
 _ACTIVE = "id NOT IN (SELECT supersedes_id FROM memories WHERE supersedes_id IS NOT NULL)"
@@ -132,7 +142,7 @@ def add_memory(
     vec = None
     if embed:
         try:
-            vecs = embed_texts([content], input_type="passage", cfg=cfg)
+            vecs = embed_texts([_passage(content)], input_type="passage", cfg=cfg)
             vec = vecs[0] if vecs else None
         except EmbedError as exc:
             if warn:
@@ -449,7 +459,8 @@ def reembed(
     updated = 0
     for i in range(0, len(rows), batch_size):
         chunk = rows[i:i + batch_size]
-        vecs = embed_texts([r["content"] for r in chunk], input_type="passage", cfg=cfg)
+        vecs = embed_texts([_passage(r["content"]) for r in chunk],
+                           input_type="passage", cfg=cfg)
         if vecs is None:  # provider resolved to none
             break
         conn.executemany(

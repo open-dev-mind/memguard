@@ -217,3 +217,25 @@ def test_add_explicit_supersedes_bypasses_noop(conn, cfg, monkeypatch):
     a, _ = _add_vec(conn, cfg, "old fact", [1.0, 0.0], monkeypatch)
     b, _ = _add_vec(conn, cfg, "old fact", [1.0, 0.0], monkeypatch, supersedes=a)
     assert b != a and memory.superseded_by(conn, a) == b
+
+
+def test_embedding_input_is_truncated_for_long_memories(conn, monkeypatch):
+    """nv-embedqa rejects >512 tokens; long memories embed their head instead
+    of aborting (add) or failing the whole run (reembed)."""
+    from memguard import memory as memory_mod
+    seen = []
+
+    def fake_embed(texts, **kw):
+        seen.extend(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(memory_mod, "embed_texts", fake_embed)
+    long_content = "decyzja architektoniczna " + "szczegół " * 400
+    memory.add_memory(conn, long_content, "decision", cfg={"embedding": {"provider": "local"}})
+    assert all(len(t) <= memory_mod._EMBED_MAX_CHARS for t in seen)
+    conn.execute("UPDATE memories SET embedding = NULL")
+    conn.commit()
+    seen.clear()
+    updated, total = memory.reembed(conn, cfg={"embedding": {"provider": "local"}})
+    assert updated == total == 1
+    assert all(len(t) <= memory_mod._EMBED_MAX_CHARS for t in seen)
