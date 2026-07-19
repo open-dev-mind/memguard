@@ -628,6 +628,13 @@ def init_project(target: Path, echo: Callable[[str], None],
     if style is not None and style not in STYLE_BLOCKS:
         raise ValueError(f"unknown style '{style}' (available: {', '.join(STYLE_BLOCKS)})")
     target = target.resolve()
+    main = db.resolve_worktree(target)
+    if main != target:
+        raise db.WorktreeError(
+            f"{target} is a linked git worktree of {main} — run `memguard init` "
+            f"there (worktrees share the main checkout's store), or create "
+            f"{db.DIR_NAME}/{db.STANDALONE_MARKER} here first for a deliberately "
+            "separate one")
     mg = target / db.DIR_NAME
     mg.mkdir(parents=True, exist_ok=True)
     echo(f"MemGuard init in {target}")

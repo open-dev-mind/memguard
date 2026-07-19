@@ -18,6 +18,7 @@ import glob as _glob
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -256,6 +257,71 @@ def _check_db(root: Path) -> tuple[Check, Optional[object]]:
     return Check("database", OK, "quick_check ok"), conn
 
 
+def _check_worktree(root: Path) -> Check:
+    """Worktree context: is this session redirected to the main checkout, and
+    did the pre-redirect era leave a stray DB here whose memories are now
+    invisible? (The stray is what `git worktree remove` silently destroys.)"""
+    try:
+        candidate = db.find_root(redirect=False)
+    except db.WorktreeError as exc:
+        return Check("worktree", FAIL, str(exc))
+    if candidate is None or candidate.resolve() == root.resolve():
+        return Check("worktree", OK, "regular checkout (no worktree redirect)")
+    stray = candidate / db.DIR_NAME / db.DB_NAME
+    if stray.exists():
+        return Check("worktree", FAIL,
+                     f"stray {db.DIR_NAME}/{db.DB_NAME} in this worktree "
+                     "(pre-redirect era) - its memories are invisible and die "
+                     "with the worktree; `memguard doctor --fix` merges them "
+                     "into the main store", fixable=True)
+    return Check("worktree", OK, f"linked worktree - using main store at {root}")
+
+
+# Columns carried over when merging a stray worktree DB; ids are per-store, so
+# supersedes_id is deliberately dropped (it would point at the wrong memory).
+_MERGE_COLUMNS = ("type", "content", "project", "tags", "embedding",
+                  "created_at", "source_tool", "session", "anchor")
+
+
+def merge_stray_worktree_db(root: Path, echo: Callable[[str], None]) -> None:
+    """Fold a pre-redirect worktree DB into the main store, then park it as
+    `.bak`. Dedup by exact content: same fact already in main is skipped."""
+    try:
+        candidate = db.find_root(redirect=False)
+    except db.WorktreeError:
+        return
+    if candidate is None or candidate.resolve() == root.resolve():
+        return
+    stray_path = candidate / db.DIR_NAME / db.DB_NAME
+    if not stray_path.exists():
+        return
+    main = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    stray = db.connect(stray_path, create=False)
+    copied = skipped = 0
+    try:
+        for r in stray.execute("SELECT * FROM memories").fetchall():
+            if main.execute("SELECT 1 FROM memories WHERE content = ?",
+                            (r["content"],)).fetchone():
+                skipped += 1
+                continue
+            main.execute(
+                f"INSERT INTO memories ({', '.join(_MERGE_COLUMNS)}) "
+                f"VALUES ({', '.join('?' * len(_MERGE_COLUMNS))})",
+                tuple(r[c] for c in _MERGE_COLUMNS))
+            copied += 1
+        main.commit()
+    finally:
+        stray.close()
+        main.close()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(stray_path) + suffix)
+        if p.exists():
+            p.rename(str(p) + f".stray-{stamp}.bak")
+    echo(f"  merge  stray worktree DB: {copied} copied, {skipped} already in "
+         f"main -> {db.DB_NAME}.stray-{stamp}.bak")
+
+
 _ANCHOR_SKIP_DIRS = {".git", ".memguard", "node_modules", ".venv", "venv",
                      "__pycache__", "dist", "build", ".mypy_cache", ".pytest_cache"}
 _ANCHOR_MAX_FILES = 3000
@@ -340,6 +406,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     """Every diagnostic in fixed order. Opens (and closes) the DB internally."""
     checks = [_check_config(root), _check_env_key(cfg, probe=probe)]
 
+    checks.append(_check_worktree(root))
     db_check, conn = _check_db(root)
     checks.append(db_check)
     if conn is not None:
@@ -365,6 +432,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
 
 def apply_fixes(root: Path, home: Path, echo: Callable[[str], None]) -> None:
     """Re-run init's idempotent merges - repairs every `fixable` registration/hook."""
+    merge_stray_worktree_db(root, echo)
     bootstrap._merge_mcp_json(root, echo)
     bootstrap._merge_claude_settings(root, echo)
     bootstrap._merge_gemini_settings(root, echo)

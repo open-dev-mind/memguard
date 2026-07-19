@@ -21,7 +21,7 @@ consult:                # konsultacja panelowa (narzędzie consult / memguard co
     - nvidia/minimaxai/minimax-m2.7
     - moonshot/kimi-k3            # płatny (KIMI_API_KEY); myśli ~3-4 min, najlepsze recenzje
     - gemini/gemini-3.5-flash     # płatny (GEMINI_API_KEY); szybki
-  max_tokens: 4000
+  max_tokens: 16000
   timeout_s: 480        # modele rozumujące potrafią myśleć minutami
   models_ttl_h: 24      # cache katalogu modeli (memguard models)
 rules:

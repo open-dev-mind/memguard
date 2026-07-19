@@ -289,10 +289,17 @@ def _consult_one(provider: str, model: str, content: str, ccfg: dict) -> str:
     data = _http_post_json(url, payload, {"Authorization": f"Bearer {key}"},
                            float(ccfg.get("timeout_s", 480)))
     try:
-        text = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        text = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise LLMError(f"unexpected completion response: {exc}") from exc
     if not text or not text.strip():
+        # Reasoning models can burn the whole budget thinking and never emit
+        # an answer (kimi-k3: finish_reason=length, content empty) — name the
+        # actual problem instead of the generic "empty completion".
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            raise LLMError("reasoning exhausted max_tokens before the answer "
+                           "— raise consult.max_tokens")
         raise LLMError("empty completion")
     return text.strip()
 

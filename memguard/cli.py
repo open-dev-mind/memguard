@@ -45,7 +45,10 @@ def init(target: str, style: str | None) -> None:
         raise click.BadParameter(
             f"unknown style '{style}' (available: {', '.join(STYLE_BLOCKS)})",
             param_hint="--style")
-    init_project(Path(target), click.echo, style=style)
+    try:
+        init_project(Path(target), click.echo, style=style)
+    except db.WorktreeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _project_root() -> Path:

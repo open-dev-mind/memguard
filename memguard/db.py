@@ -18,7 +18,20 @@ from typing import Optional
 
 DIR_NAME = ".memguard"
 DB_NAME = "memory.db"
+# Opt-out marker (`.memguard/standalone`, untracked): suppresses the linked-
+# worktree redirect for a deliberately separate per-worktree store.
+STANDALONE_MARKER = "standalone"
 _BUSY_TIMEOUT_MS = 5000
+_WORKTREE_MAX_HOPS = 8
+
+
+class WorktreeError(FileNotFoundError):
+    """Root resolution hit a broken or unresolvable git-worktree layout.
+
+    Subclasses FileNotFoundError so every existing "no usable .memguard"
+    handler (MCP tool errors, fail-open hooks) degrades the same way instead
+    of crashing — the message, not the type, carries the diagnosis.
+    """
 
 _SCHEMA = """\
 CREATE TABLE IF NOT EXISTS memories (
@@ -141,23 +154,144 @@ CREATE TABLE IF NOT EXISTS capture_queue (
 """
 
 
-def find_root(start: Optional[Path] = None) -> Optional[Path]:
+def _parse_gitfile(path: Path) -> Optional[Path]:
+    """The path a `.git` FILE points at, or None when it is not a gitdir link.
+
+    Bytes + surrogateescape and an explicit \\r strip: the file may have been
+    touched by Notepad, and the path after `gitdir: ` is verbatim — spaces
+    are legal and unquoted.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8", "surrogateescape")
+    except OSError:
+        return None
+    line = text.strip()
+    if not line.startswith("gitdir:"):
+        return None
+    return Path(line[len("gitdir:"):].strip())
+
+
+def _core_worktree(config_path: Path) -> Optional[Path]:
+    """`core.worktree` from a git config, or None. Relative to the git dir."""
+    section = None
+    try:
+        lines = config_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().lower()
+        elif section == "core" and "=" in stripped:
+            key, _, val = stripped.partition("=")
+            if key.strip().lower() == "worktree":
+                return Path(val.strip())
+    return None
+
+
+def resolve_worktree(candidate: Path) -> Path:
+    """Map a linked-worktree checkout to its main working tree root.
+
+    Returns *candidate* unchanged for regular checkouts (`.git` is a dir),
+    non-repos, submodules and `--separate-git-dir` layouts (`.git` file but
+    no `commondir`), and roots opted out via `.memguard/standalone`. Only a
+    candidate whose OWN `.git` entry is a worktree link is redirected —
+    a `.memguard/` nested below the repo root is left alone.
+
+    Raises WorktreeError for broken layouts (dangling gitdir, bare repo with
+    no main checkout) — never falls back to a store that `git worktree
+    remove` would silently destroy.
+    """
+    root = candidate
+    for _ in range(_WORKTREE_MAX_HOPS):
+        if (root / DIR_NAME / STANDALONE_MARKER).exists():
+            return root
+        gitfile = root / ".git"
+        if not gitfile.is_file():
+            return root
+        gitdir = _parse_gitfile(gitfile)
+        if gitdir is None:
+            return root
+        if not gitdir.is_absolute():
+            gitdir = gitfile.parent / gitdir
+        gitdir = Path(os.path.realpath(gitdir))
+        if not gitdir.is_dir():
+            raise WorktreeError(
+                f"{root} looks like a git worktree but its gitdir {gitdir} is "
+                "gone — run `git worktree repair` (or remove the stale checkout)")
+        commondir_file = gitdir / "commondir"
+        if not commondir_file.exists():
+            return root
+        try:
+            rel = commondir_file.read_text(encoding="utf-8",
+                                           errors="replace").strip()
+        except OSError as exc:
+            raise WorktreeError(f"unreadable {commondir_file}: {exc}") from exc
+        common = Path(os.path.realpath(gitdir / rel))
+        if not ((common / "HEAD").exists() and (common / "config").exists()):
+            raise WorktreeError(
+                f"{root} resolves to {common}, which does not look like a git "
+                "dir — run `git worktree repair`")
+        if common.name == ".git":
+            new_root = common.parent
+        else:
+            wt = _core_worktree(common / "config")
+            if wt is None:
+                raise WorktreeError(
+                    f"{root} belongs to a bare repository with no main checkout "
+                    f"— set MEMGUARD_ROOT to the directory holding {DIR_NAME}/, "
+                    f"or create {DIR_NAME}/{STANDALONE_MARKER} here")
+            new_root = Path(os.path.realpath(common / wt))
+        if new_root == root:
+            return root
+        root = new_root
+    raise WorktreeError(
+        f"gave up resolving worktree links after {_WORKTREE_MAX_HOPS} hops "
+        f"from {candidate} — the gitdir chain loops or is hand-mangled")
+
+
+def _redirect(candidate: Path) -> Path:
+    """Worktree-aware final step of root resolution.
+
+    A redirect is only taken when the main checkout actually has `.memguard/`
+    — it is never created there implicitly. A worktree whose main checkout
+    lacks it (e.g. the branch adding MemGuard) errors with guidance instead
+    of planting a store that `git worktree remove` would destroy.
+    """
+    root = resolve_worktree(candidate)
+    if root == candidate or (root / DIR_NAME).is_dir():
+        return root
+    raise WorktreeError(
+        f"{candidate} is a git worktree of {root}, which has no {DIR_NAME}/ — "
+        f"run `memguard init` there, or create "
+        f"{DIR_NAME}/{STANDALONE_MARKER} in the worktree for a deliberately "
+        "separate store")
+
+
+def find_root(start: Optional[Path] = None, *, redirect: bool = True) -> Optional[Path]:
     """Nearest directory containing `.memguard/`, walking up from *start*.
 
     `MEMGUARD_ROOT` overrides (useful for hooks running outside the project).
     The user-scoped store (`~/.memguard`) is never a project root — without
     this, any directory under a home with a user store resolves to home.
+    A root that is a linked git worktree resolves to its MAIN working tree
+    (the worktree's own `.memguard/` has no DB — it is gitignored — and one
+    created there would die with `git worktree remove`); `MEMGUARD_ROOT` goes
+    through the same redirect, so pointing it at a worktree cannot reopen
+    the silent-amnesia hole. `redirect=False` returns the raw candidate —
+    diagnostics (doctor) use it to show both sides of the mapping.
     """
     env = os.environ.get("MEMGUARD_ROOT")
     if env:
-        return Path(env).expanduser()
+        cand = Path(env).expanduser()
+        return _redirect(cand) if redirect else cand
     start = (start or Path.cwd()).resolve()
     # both spellings of home: user_root() honors MEMGUARD_HOME / Path.home(),
     # expanduser tracks the login env even when Path.home() is redirected
     skip = {user_root(), Path(os.path.expanduser("~")) / DIR_NAME}
     for parent in [start, *start.parents]:
         if (parent / DIR_NAME) not in skip and (parent / DIR_NAME).is_dir():
-            return parent
+            return _redirect(parent) if redirect else parent
     return None
 
 
@@ -198,17 +332,41 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
 
 
+def _guard_create(p: Path) -> None:
+    """Refuse to create a project DB inside a linked worktree.
+
+    Defense in depth behind find_root's redirect: explicit paths (MCP
+    `project_dir`, direct `connect(path)`) skip find_root entirely, and a DB
+    planted in a worktree is destroyed unnoticed by `git worktree remove`.
+    Fresh clones are unaffected — their `.git` is a directory.
+    """
+    if p.parent.name != DIR_NAME:
+        return  # not a project-store layout (tests, ad-hoc paths)
+    root = p.parent.parent
+    resolved = resolve_worktree(root)
+    if resolved != root:
+        raise WorktreeError(
+            f"refusing to create {p}: {root} is a git worktree — the project "
+            f"DB lives in {resolved / DIR_NAME}; use that root (or create "
+            f"{DIR_NAME}/{STANDALONE_MARKER} in the worktree for a "
+            "deliberately separate store)")
+
+
 def connect(path: Optional[Path] = None, *, create: bool = True) -> sqlite3.Connection:
     """Open (and initialise) the memory DB with sane pragmas."""
     p = Path(path) if path is not None else db_path()
     if not p.exists():
         if not create:
             raise FileNotFoundError(f"no MemGuard DB at {p} (run `memguard init`?)")
+        _guard_create(p)
         p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=_BUSY_TIMEOUT_MS / 1000)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA journal_mode = WAL")
+    # NORMAL loses nothing WAL can't replay and cuts fsyncs — the panel-agreed
+    # setting for several parallel worktree agents sharing this store.
+    conn.execute("PRAGMA synchronous = NORMAL")
     conn.executescript(_SCHEMA)
     _migrate(conn)
     conn.commit()
