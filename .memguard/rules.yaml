@@ -7,11 +7,22 @@ rules:
     type: block_paths
     paths: [".env", "**/*.pem", "**/id_rsa*"]
 
+  - id: protect-repo-internals   # edycja wnętrza .git = korupcja (git idzie przez Bash);
+    type: block_paths            # bazę pamięci rusza tylko memguard, nie agent
+    paths: [".git/**", ".memguard/memory.db*"]
+
   - id: no-dangerous-commands
     type: block_commands
     patterns:
-      - "git push[^|;&]*--force(?!-with-lease)"
-      - "rm\\s+-rf\\s+[/~]"
+      - "git push[^|;&]*(--force(?!-with-lease)|\\s-[a-zA-Z]*f[a-zA-Z]*\\b)"
+      - "rm\\s+-[rRfF]+\\s+[/~]"
+      - "rm\\s+-\\w*r\\w*\\s+[^|;&]*-\\w*f\\w*\\s+[/~]"
+      - "rm\\s+-\\w*f\\w*\\s+[^|;&]*-\\w*r\\w*\\s+[/~]"
+      # Remove-Item: tylko korzeń dysku / katalog domowy (analogicznie do rm)
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*[A-Za-z]:\\(?=\s|$|["''])'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*~(?=[/\s\\'']|$)'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*%USERPROFILE%'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*(\$env:USERPROFILE|\$HOME)'
 
   - id: no-commits-on-main       # enable in repos with a PR flow
     type: protect_branch

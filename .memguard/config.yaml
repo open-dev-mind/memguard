@@ -18,3 +18,5 @@ delegate:               # cheap-model code drafting via the code_delegate tool
   provider: auto        # auto | openrouter | nvidia | none  (auto = first key found)
   model: nvidia/nemotron-3-ultra-550b-a55b:free   # default; agent may pick per task
   models_ttl_h: 24      # cache lifetime of the free-model catalog (models_list)
+rules:
+  allow_self_edit: false   # straż H1: rules.yaml/config.yaml edytuje człowiek
