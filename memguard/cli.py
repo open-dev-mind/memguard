@@ -21,7 +21,7 @@ import click
 from memguard import __version__, db, worklog
 from memguard import memory as mem
 from memguard import rules as rules_mod
-from memguard.config import load_config, load_dotenv
+from memguard.config import CONFIG_NAME, load_config, load_dotenv
 from memguard.hooks import EVENTS, handle_hook
 
 
@@ -527,6 +527,100 @@ def serve() -> None:
 
     _force_utf8_stdio()
     mcp_serve()
+
+
+@cli.command(name="git-hook", hidden=True)
+@click.argument("hook_name")
+def git_hook(hook_name: str) -> None:
+    """Git hook shim target (installed by `memguard init` into .git/hooks)."""
+    from memguard.gitguard import check_git_hook  # noqa: PLC0415
+
+    root = db.find_root()
+    if root is None:  # repo without memguard — never block git
+        sys.exit(0)
+    stdin_text = "" if sys.stdin.isatty() else sys.stdin.read()
+    reason = check_git_hook(root, hook_name, stdin_text)
+    if reason:
+        click.echo(f"MemGuard blocked this: {reason}", err=True)
+        sys.exit(1)
+    sys.exit(0)
+
+
+_FROZEN = ("rules.yaml", CONFIG_NAME)
+
+
+@cli.command()
+def freeze() -> None:
+    """Make rules.yaml/config.yaml read-only at the OS level (agent-proof)."""
+    import stat  # noqa: PLC0415
+
+    root = _project_root()
+    for name in _FROZEN:
+        path = root / db.DIR_NAME / name
+        if path.exists():
+            path.chmod(stat.S_IREAD)
+            click.echo(f"frozen  {path.name} (read-only)")
+    click.echo("unfreeze with `memguard unfreeze` before editing")
+
+
+@cli.command()
+def unfreeze() -> None:
+    """Make rules.yaml/config.yaml writable again."""
+    import stat  # noqa: PLC0415
+
+    root = _project_root()
+    for name in _FROZEN:
+        path = root / db.DIR_NAME / name
+        if path.exists():
+            path.chmod(stat.S_IREAD | stat.S_IWRITE)
+            click.echo(f"writable {path.name}")
+
+
+@cli.command()
+@click.option("--scan", is_flag=True, help="Mine transcripts for new candidates first.")
+@click.option("--accept", "accept_id", type=int, default=None,
+              help="Accept candidate #ID into memory.")
+@click.option("--type", "mtype", default="decision",
+              help="Memory type used with --accept.")
+@click.option("--reject", "reject_id", type=int, default=None,
+              help="Reject candidate #ID.")
+@click.option("--reject-all", is_flag=True, help="Reject every open candidate.")
+def review(scan, accept_id, mtype, reject_id, reject_all) -> None:
+    """Review passively captured memory candidates (nothing saves without you)."""
+    from memguard import capture  # noqa: PLC0415
+
+    root = _project_root()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    expired = capture.expire_stale(conn)
+    if expired:
+        click.echo(f"({expired} stale candidate(s) expired — default-reject)")
+    if scan:
+        click.echo(f"scanned: +{capture.scan(conn, root)} new candidate(s)")
+    if accept_id is not None:
+        row = capture.decide(conn, accept_id, "accepted")
+        if row is None:
+            raise click.ClickException(f"no open candidate #{accept_id}")
+        rowid, embedded = mem.add_memory(conn, row["content"], mtype,
+                                         cfg=load_config(), source_tool="capture")
+        click.echo(f"accepted #{accept_id} -> memory #{rowid}"
+                   + ("" if embedded else " (FTS only)"))
+    if reject_id is not None:
+        if capture.decide(conn, reject_id, "rejected") is None:
+            raise click.ClickException(f"no open candidate #{reject_id}")
+        click.echo(f"rejected #{reject_id}")
+    if reject_all:
+        n = 0
+        for row in capture.open_candidates(conn):
+            capture.decide(conn, row["id"], "rejected")
+            n += 1
+        click.echo(f"rejected {n} candidate(s)")
+    rows = capture.open_candidates(conn)
+    if not rows:
+        click.echo("(no open candidates" + ("" if scan else " — try --scan") + ")")
+        return
+    for r in rows:
+        click.echo(f"#{r['id']} [{r['created_at']}] {' '.join(r['content'].split())}")
+    click.echo(f"{len(rows)} open — accept with `memguard review --accept ID`")
 
 
 @cli.command(hidden=True)

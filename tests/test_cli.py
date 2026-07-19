@@ -192,3 +192,39 @@ def test_consult_command_refuses_without_project(tmp_path, monkeypatch):
     r = CliRunner(mix_stderr=False).invoke(cli, ["consult", "q"])
     assert r.exit_code != 0 and "memguard init" in r.stderr
     assert not (tmp_path / ".memguard").exists()
+
+
+def test_freeze_and_unfreeze_toggle_write_protection(root):
+    import os
+    _invoke(["init", str(root)])
+    rules_path = root / ".memguard" / "rules.yaml"
+    r = _invoke(["freeze"])
+    assert r.exit_code == 0 and not os.access(rules_path, os.W_OK)
+    r = _invoke(["unfreeze"])
+    assert r.exit_code == 0 and os.access(rules_path, os.W_OK)
+
+
+def test_review_accept_moves_candidate_into_memory(root):
+    from memguard import db as db_mod
+    conn = db_mod.connect(root / ".memguard" / "memory.db")
+    conn.execute("INSERT INTO capture_queue (content) VALUES "
+                 "('we decided to use click for the CLI because of its API')")
+    conn.commit()
+    conn.close()
+    r = _invoke(["review"])
+    assert r.exit_code == 0 and "click for the CLI" in r.output
+    r = _invoke(["review", "--accept", "1", "--type", "decision"])
+    assert r.exit_code == 0 and "-> memory #" in r.output
+    r = _invoke(["search", "click CLI", "--mode=fts", "--scope=project"])
+    assert "click for the CLI" in r.output
+
+
+def test_review_reject_all(root):
+    from memguard import db as db_mod
+    conn = db_mod.connect(root / ".memguard" / "memory.db")
+    conn.execute("INSERT INTO capture_queue (content) VALUES ('candidate one xyz')")
+    conn.execute("INSERT INTO capture_queue (content) VALUES ('candidate two xyz')")
+    conn.commit()
+    conn.close()
+    r = _invoke(["review", "--reject-all"])
+    assert r.exit_code == 0 and "rejected 2" in r.output and "no open candidates" in r.output

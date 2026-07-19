@@ -125,6 +125,19 @@ CREATE TABLE IF NOT EXISTS greeted_sessions (
     session_id   TEXT PRIMARY KEY,
     ts           REAL NOT NULL
 );
+
+-- Passive capture (WP: write side off the agent's politeness): decision-like
+-- sentences mined from transcripts wait here for human review — nothing
+-- enters memory without an explicit accept, and stale candidates expire.
+CREATE TABLE IF NOT EXISTS capture_queue (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    content      TEXT NOT NULL,
+    session_id   TEXT,
+    transcript   TEXT,
+    status       TEXT NOT NULL DEFAULT 'open',   -- open|accepted|rejected|expired
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at   TEXT
+);
 """
 
 

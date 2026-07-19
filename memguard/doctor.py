@@ -209,6 +209,37 @@ def _check_hook_python(root: Path, *, probe: bool) -> Check:
                  "install memguard into that interpreter or rerun `memguard init`")
 
 
+_LATENCY_WARN_MS = 750  # above this, per-call hook overhead is a real tax
+
+
+def _check_hook_latency(root: Path, *, probe: bool) -> Check:
+    """Measured gate for the 'port hooks to a compiled binary' decision: the
+    hook process starts on every guarded tool call, so its cold-start IS the
+    per-call overhead. Median of 3 runs of the cheapest event."""
+    import time  # noqa: PLC0415
+
+    exe = _registered_hook_exe(root)
+    if exe is None:
+        return Check("hook latency", SKIP, "no memguard hook command registered")
+    if not probe:
+        return Check("hook latency", SKIP, "probe skipped")
+    times: list[float] = []
+    for _ in range(3):
+        t0 = time.perf_counter()
+        try:
+            subprocess.run([exe, "-m", "memguard", "hook", "pre-tool-use"],
+                           input=b"{}", capture_output=True, timeout=30, cwd=root)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return Check("hook latency", WARN, f"cannot measure: {exc}")
+        times.append((time.perf_counter() - t0) * 1000)
+    ms = sorted(times)[1]
+    if ms > _LATENCY_WARN_MS:
+        return Check("hook latency", WARN,
+                     f"median {ms:.0f} ms per hook call - heavy; consider a "
+                     "compiled hook shim (this is the measurement that gates it)")
+    return Check("hook latency", OK, f"median {ms:.0f} ms per hook call")
+
+
 def _check_db(root: Path) -> tuple[Check, Optional[object]]:
     path = root / db.DIR_NAME / db.DB_NAME
     if not path.exists():
@@ -326,6 +357,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_kimi_hooks(home))
     checks.append(_check_hooks(root))
     checks.append(_check_hook_python(root, probe=probe))
+    checks.append(_check_hook_latency(root, probe=probe))
     checks.append(_check_rules(root))
     checks.append(_check_user_store())
     return checks

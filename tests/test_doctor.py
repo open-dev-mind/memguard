@@ -211,3 +211,19 @@ def test_doctor_does_not_create_missing_db(root, tmp_path):
     checks = doctor.run_checks(r, home, load_config(), probe=False)
     assert _status(checks, "database") == doctor.FAIL
     assert not (r / db.DIR_NAME / db.DB_NAME).exists()
+
+
+def test_hook_latency_measured_and_ok(root, tmp_path, monkeypatch):
+    r, _home = _wired(root)
+
+    class _P:
+        returncode = 0
+
+    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _P())
+    check = doctor._check_hook_latency(r, probe=True)
+    assert check.status == doctor.OK and "ms per hook call" in check.detail
+
+
+def test_hook_latency_skipped_without_probe(root, tmp_path):
+    r, _home = _wired(root)
+    assert doctor._check_hook_latency(r, probe=False).status == doctor.SKIP

@@ -2,8 +2,11 @@
 
 ## Problem, który rozwiązuje
 
-Agenci AI (Claude Code, Antigravity, Cline, Kimi Code, Codex…) mają **amnezję między sesjami**
-i **rozmywającą się dyscyplinę**. Po `/clear` albo po przekroczeniu okna kontekstu
+Agenci AI (Claude Code, Antigravity, Cline, Kimi Code, Codex…) mają **rozmywającą się
+dyscyplinę** i **amnezję między sesjami**. Dyscyplina jest groźniejsza: natywne pamięci
+hosty CLI właśnie wbudowują, ale twardych, między-narzędziowych reguł nie egzekwuje
+żaden — a jedna niezablokowana katastrofa (force-push, skasowane testy, wyciek sekretu)
+kosztuje więcej niż miesiące pracy pamięci. Po `/clear` albo po przekroczeniu okna kontekstu
 znika wszystko: podjęte decyzje architektoniczne, konwencje projektu, dlaczego coś
 zrobiono tak a nie inaczej. A reguły wpisane do `CLAUDE.md` model traktuje jak
 sugestię — stosuje się do nich w ~70–90% przypadków i „zapomina" je przy kompakcji

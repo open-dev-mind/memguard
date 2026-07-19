@@ -541,6 +541,41 @@ def _merge_kimi_hooks(home: Path, echo: Callable[[str], None]) -> None:
     echo(f"  merge  {path} (+{len(KIMI_HOOK_DEFS)} hook events)")
 
 
+GIT_HOOK_MARKER = "-m memguard git-hook"
+
+
+def _install_git_hooks(target: Path, echo: Callable[[str], None]) -> None:
+    """Thin shims in .git/hooks/ — enforcement that fires for EVERY git use,
+    not just inside AI CLIs. Never overwrites a foreign hook (chaining a
+    user's hook is their call, not ours)."""
+    hooks_dir = target / ".git" / "hooks"
+    if not hooks_dir.is_dir():
+        echo("  skip   git hooks (not a git repository)")
+        return
+    from memguard.gitguard import GIT_HOOKS  # noqa: PLC0415
+
+    for hook in GIT_HOOKS:
+        path = hooks_dir / hook
+        if path.exists():
+            existing = path.read_text(encoding="utf-8", errors="ignore")
+            if GIT_HOOK_MARKER in existing:
+                echo(f"  keep   .git/hooks/{hook} (memguard shim present)")
+            else:
+                echo(f"  skip   .git/hooks/{hook} (foreign hook exists - chain "
+                     f"`{_shell_quoted_exe()} -m memguard git-hook {hook}` yourself)")
+            continue
+        path.write_text(
+            "#!/bin/sh\n"
+            f"# memguard shim - evaluates protect_branch from .memguard/rules.yaml\n"
+            f"{_shell_quoted_exe()} -m memguard git-hook {hook} || exit 1\n",
+            encoding="utf-8", newline="\n")
+        try:
+            path.chmod(0o755)
+        except OSError:  # pragma: no cover - Windows git runs sh hooks regardless
+            pass
+        echo(f"  write  .git/hooks/{hook} (memguard shim)")
+
+
 def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
     path = target / ".gitignore"
     existing = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -608,6 +643,7 @@ def init_project(target: Path, echo: Callable[[str], None],
     _merge_cline_settings(home or Path.home(), echo)
     _merge_antigravity_settings(home or Path.home(), echo)
     _merge_kimi_hooks(home or Path.home(), echo)
+    _install_git_hooks(target, echo)
     _merge_gitignore(target, echo)
     _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)

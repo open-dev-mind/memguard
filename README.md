@@ -1,15 +1,19 @@
-# MemGuard 🧠🛡️
+# MemGuard 🛡️🧠
 
-**Wspólna pamięć projektu dla agentów AI + twarde egzekwowanie reguł.**
+**Uprząż bezpieczeństwa dla agentów AI + wspólna pamięć projektu.**
 Jedno narzędzie, dwie warstwy, zero SaaS:
 
-1. **Pamięć** — jeden plik SQLite na projekt, współdzielony przez **wszystkie** CLI AI
-   (Claude Code, Gemini CLI / Antigravity, Kimi Code, Codex, …) przez **MCP**. Agent sam zapisuje
-   decyzje i sam je odnajduje — a wstrzykiwanie kontekstu jest **budżetowane tokenowo**,
-   więc pamięć nie zjada okna kontekstu.
-2. **Reguły** — deklaratywny `rules.yaml` egzekwowany **hookami, poza modelem**.
-   Reguły w `CLAUDE.md` są przestrzegane w ~70–90% i rozmywają się przy kompakcji
-   kontekstu; hooki działają deterministycznie w 100% przypadków, zawsze.
+1. **Reguły** — deklaratywny `rules.yaml` egzekwowany **poza modelem** (hooki CLI,
+   hooki gita, blokada plików). Reguły w `CLAUDE.md` są przestrzegane w ~70–90%
+   i rozmywają się przy kompakcji kontekstu; egzekwowanie poza modelem działa
+   deterministycznie w 100% przypadków, zawsze — i kosztuje **~0 tokenów**.
+   Hosty CLI wbudowują własną pamięć; **twardych, między-narzędziowych reguł
+   nie wbudowuje nikt** — to jest rdzeń MemGuard.
+2. **Pamięć** — jeden plik SQLite na projekt, współdzielony przez **wszystkie** CLI AI
+   (Claude Code, Gemini CLI / Antigravity, Kimi Code, Codex, …) przez **MCP** — w
+   odróżnieniu od pamięci natywnych: wspólna dla wszystkich narzędzi, z proweniencją,
+   audytowalna i możliwa do commitowania. Wstrzykiwanie kontekstu jest **budżetowane
+   tokenowo**, więc pamięć nie zjada okna kontekstu.
 
 > Szukasz szerszego wprowadzenia (jak to działa pod spodem, przykłady zastosowania,
 > playbook „jak w pełni wykorzystać")? Zobacz [docs/OVERVIEW.md](docs/OVERVIEW.md).
@@ -495,6 +499,33 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.8.0 — 2026-07-19
+Kierunek „rules first" z konsultacji strategicznej: egzekwowanie uniwersalne,
+pomiarowa bramka portu, pasywna ekstrakcja pamięci.
+
+- **Repozycjonowanie**: reguły przed pamięcią w README/OVERVIEW — hosty CLI
+  wbudowują natywne pamięci, twardych między-narzędziowych reguł nie wbudowuje
+  nikt; pamięć MemGuard wyróżnia to, czego natywne nie dadzą (wspólna dla
+  wszystkich CLI, proweniencja, commitowalna).
+- **Hooki gitowe** (`.git/hooks/pre-commit`, `pre-push` — instalowane przez
+  `memguard init`, nigdy nie nadpisują cudzych hooków): reguła `protect_branch`
+  działa teraz przy KAŻDYM użyciu gita — także z bocznego terminala i z CLI bez
+  systemu hooków. Fail-open: repo bez `.memguard` lub błąd gita nigdy nie
+  blokuje człowieka.
+- **`memguard freeze` / `unfreeze`**: blokada zapisu `rules.yaml`/`config.yaml`
+  na poziomie systemu plików — warstwa ponad strażą `memguard-self-protection`,
+  odporna też na edycje shellem.
+- **Pomiar latencji hooków w `doctor`** (mediana z 3 zimnych startów; na tym
+  repo: ~450 ms/wywołanie) — to jest jawna bramka decyzji „czy portować hooki
+  do skompilowanego pliku" z konsultacji strategicznej: port dopiero, gdy
+  pomiar pokaże ból (WARN > 750 ms).
+- **Pasywna ekstrakcja pamięci** (`memguard review --scan`): zdania decyzyjne
+  wydobywane z transkryptów Claude Code (markery PL/EN + filtry szumu + dedup
+  Jaccarda wobec pamięci i kolejki) do tabeli `capture_queue`. NIC nie trafia
+  do pamięci bez jawnego `--accept`; kandydaci bez decyzji wygasają po 14
+  dniach (default-reject). Zapis przestaje wisieć wyłącznie na grzeczności
+  agenta.
 
 ### 0.7.0 — 2026-07-19
 Kompresja podatku tokenowego MCP: 11 narzędzi → 5, opisy odchudzone.
