@@ -45,8 +45,8 @@ i znika przy kompakcji; hook działa poza modelem — nie da się go zignorować
 ## Jak to działa pod spodem
 
 **Serwer MCP (stdio, JSON-RPC 2.0)** — brama do pamięci dla każdego narzędzia MCP.
-Bez SDK, bez zależności — mały serwer to niezawodny serwer. Udostępnia 12 narzędzi
-(memory, handoff, questions, delegacja kodu). Opisy narzędzi pełnią rolę „standing instructions" —
+Bez SDK, bez zależności — mały serwer to niezawodny serwer. Udostępnia 11 narzędzi
+(memory, handoff, questions, konsultacja panelowa). Opisy narzędzi pełnią rolę „standing instructions" —
 to właśnie one sprawiają, że agent **sam** zapisuje i przywołuje pamięć, bez
 proszenia przez dewelopera.
 

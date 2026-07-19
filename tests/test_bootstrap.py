@@ -265,22 +265,25 @@ def test_style_block_carries_delegation_line(tmp_path):
     assert "cheapest model that is adequate" in text
 
 
-def test_all_blocks_carry_code_delegate_mandate(tmp_path):
+def test_all_blocks_carry_consult_mandate(tmp_path):
     (tmp_path / ".clinerules").write_text("mine", encoding="utf-8")
     bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
     for name in ("CLAUDE.md", "GEMINI.md", ".clinerules"):
         text = (tmp_path / name).read_text(encoding="utf-8")
-        assert "code_delegate" in text, name
-        assert "Division of labor" in text, name
+        assert "consult" in text, name
+        assert "synthesize yourself" in text, name
 
 
-def test_default_config_yaml_carries_delegate_section(tmp_path):
+def test_default_config_yaml_carries_consult_section(tmp_path):
     import yaml
     bootstrap.init_project(tmp_path, lambda _: None, home=tmp_path / "home")
     cfg = yaml.safe_load((tmp_path / DIR_NAME / "config.yaml")
                          .read_text(encoding="utf-8"))
-    assert cfg["delegate"]["provider"] == "auto"
-    assert cfg["delegate"]["model"].endswith(":free")
+    # default panel is free NIM only; paid entries stay commented examples
+    assert cfg["consult"]["panel"] == ["nvidia/deepseek-ai/deepseek-v4-flash",
+                                      "nvidia/z-ai/glm-5.2",
+                                      "nvidia/minimaxai/minimax-m2.7"]
+    assert cfg["consult"]["timeout_s"] == 480
 
 
 # --- registrations use the current interpreter, not bare `python` ---
@@ -405,7 +408,7 @@ def test_agents_md_block_written_and_updates_between_markers(tmp_path):
     assert bootstrap.MG_START in text
     assert "project_dir" in text  # fallback hint for global registrations
     assert "rules.yaml" in text   # hard-rules note
-    assert "code_delegate" in text
+    assert "consult" in text
 
 
 def test_agents_md_block_preserves_surrounding_content(tmp_path):

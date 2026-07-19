@@ -1,12 +1,13 @@
-"""Cheap-model code drafting: one chat-completions call, no SDK.
+"""Panel consultation: fan one question out to N models, no SDK.
 
-The division of labor it enables: the main agent (the expensive model) plans,
-decides, reviews and tests; the *writing* of code is delegated here to a cheap
-model over an OpenAI-compatible endpoint (OpenRouter or NVIDIA NIM). This
-module only produces a draft — the caller always reviews before applying.
+The division of labor it enables: the main agent (the expensive model) frames
+the question and synthesizes the answers; this module only gathers independent
+opinions from a human-configured panel (`consult.panel` in config.yaml — paid
+models are a decision made in a file, never by the agent). Every provider
+speaks the same OpenAI-compatible chat-completions dialect over one HTTP seam.
 
-Best-effort like embed.py: callers treat LLMError as "write the code yourself"
-— delegation degrades to normal work, it never blocks it.
+Best-effort like embed.py: callers treat LLMError as "answer without the
+panel" — consultation degrades to normal work, it never blocks it.
 """
 
 from __future__ import annotations
@@ -18,16 +19,20 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
 from memguard.db import user_root
 
-# provider -> (chat completions endpoint, API-key env var). `auto` picks the
-# first provider whose key is set, in this order.
+# provider -> (chat completions endpoint, API-key env var). Panel entries name
+# the provider explicitly ("provider/model-id"), so there is no auto-pick.
 PROVIDERS: dict[str, tuple[str, str]] = {
     "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
     "nvidia": ("https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY"),
+    "moonshot": ("https://api.moonshot.ai/v1/chat/completions", "KIMI_API_KEY"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+               "GEMINI_API_KEY"),
 }
 
 # Public (keyless) model catalog; the free-model list is the same for every
@@ -40,12 +45,19 @@ MODELS_URL = "https://openrouter.ai/api/v1/models"
 NIM_MODELS_URL = "https://integrate.api.nvidia.com/v1/models"
 NGC_SEARCH_URL = "https://api.ngc.nvidia.com/v2/search/catalog/resources/ENDPOINT"
 
-_SYSTEM_PROMPT = (
-    "You are a code-writing subagent. Implement exactly what the task specifies — "
-    "respect the given interfaces, constraints and surrounding code style. Return "
-    "the code plus at most a one-line note per non-obvious choice; no plans, no "
-    "restating of the task, no apologies."
+_CONSULT_SYSTEM = (
+    "You are one voice in a multi-model consultation. Answer directly, "
+    "concretely and technically; ground every claim in the given material, "
+    "state uncertainty plainly, no filler and no flattery."
 )
+
+# API quirks applied on top of the configured request parameters — provider
+# level first, then model level (verified live: Moonshot rejects any
+# temperature but 1 across its models, not just kimi-k3).
+_PROVIDER_QUIRKS: dict[str, dict] = {
+    "moonshot": {"temperature": 1},
+}
+_QUIRKS: dict[str, dict] = {}
 
 
 class LLMError(Exception):
@@ -102,7 +114,7 @@ def list_free_models(cfg: dict, *, refresh: bool = False,
                      cache_path: Optional[Path] = None) -> list[dict]:
     """Free OpenRouter models as compact dicts (id, context, note).
 
-    Cached for delegate.models_ttl_h hours. On fetch failure a stale cache is
+    Cached for consult.models_ttl_h hours. On fetch failure a stale cache is
     served (fail-open); LLMError only when there is no cache at all.
     """
     cache_path = cache_path or (user_root() / "models_cache.json")
@@ -113,7 +125,7 @@ def list_free_models(cfg: dict, *, refresh: bool = False,
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             cached = None
-    ttl_s = float(cfg["delegate"].get("models_ttl_h", 24)) * 3600
+    ttl_s = float(cfg["consult"].get("models_ttl_h", 24)) * 3600
     if cached and not refresh and now - cached.get("fetched_at", 0) < ttl_s:
         return cached["models"]
     try:
@@ -147,7 +159,7 @@ def _ngc_chat_index(timeout_s: float) -> dict[str, dict]:
     """NGC chat endpoints as 'publisher/name' -> {note, tags, weight}.
 
     Only resources labeled playgroundtype_chat — the catalog also lists image,
-    embedding and speech endpoints a code delegate cannot use.
+    embedding and speech endpoints a chat consultation cannot use.
     """
     out: dict[str, dict] = {}
     page, total = 0, 1
@@ -194,7 +206,7 @@ def list_nim_models(cfg: dict, *, refresh: bool = False,
     """NVIDIA NIM chat models as compact dicts (id, context, note).
 
     [] when NVIDIA_API_KEY is unset — NIM is not callable then. Same cache
-    contract as list_free_models: TTL delegate.models_ttl_h, stale cache on
+    contract as list_free_models: TTL consult.models_ttl_h, stale cache on
     fetch failure, LLMError only when there is no cache at all.
     """
     key = os.environ.get("NVIDIA_API_KEY")
@@ -208,7 +220,7 @@ def list_nim_models(cfg: dict, *, refresh: bool = False,
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             cached = None
-    ttl_s = float(cfg["delegate"].get("models_ttl_h", 24)) * 3600
+    ttl_s = float(cfg["consult"].get("models_ttl_h", 24)) * 3600
     if cached and not refresh and now - cached.get("fetched_at", 0) < ttl_s:
         return cached["models"]
     try:
@@ -229,7 +241,7 @@ def list_nim_models(cfg: dict, *, refresh: bool = False,
 
 
 def list_models(cfg: dict, *, refresh: bool = False) -> list[dict]:
-    """Merged delegation catalog, each row tagged with its provider.
+    """Merged consultation catalog, each row tagged with its provider.
 
     Each sub-catalog fails independently; LLMError only when nothing at all
     could be listed."""
@@ -247,112 +259,81 @@ def list_models(cfg: dict, *, refresh: bool = False) -> list[dict]:
     return rows
 
 
-def _nim_catalog_ids(cache_path: Optional[Path] = None) -> set[str]:
-    """Ids from the cached NIM catalog (no network) — routing hint only."""
-    cache_path = cache_path or (user_root() / "nim_models_cache.json")
+def parse_panel_entry(entry: str) -> tuple[str, str]:
+    """Split 'provider/model-id' (model ids may contain '/' themselves)."""
+    provider, sep, model = entry.partition("/")
+    if not sep or not model or provider not in PROVIDERS:
+        raise LLMError(f"invalid panel entry '{entry}' — expected provider/model-id "
+                       f"with provider one of: {', '.join(PROVIDERS)}")
+    return provider, model
+
+
+def _slug(entry: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", entry)
+
+
+def _consult_one(provider: str, model: str, content: str, ccfg: dict) -> str:
+    url, env_var = PROVIDERS[provider]
+    key = os.environ.get(env_var)
+    if not key:
+        raise LLMError(f"{env_var} missing")
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": ccfg.get("system") or _CONSULT_SYSTEM},
+                     {"role": "user", "content": content}],
+        "temperature": ccfg.get("temperature", 0.4),
+        "max_tokens": ccfg.get("max_tokens", 4000),
+        **_PROVIDER_QUIRKS.get(provider, {}),
+        **_QUIRKS.get(model, {}),
+    }
+    data = _http_post_json(url, payload, {"Authorization": f"Bearer {key}"},
+                           float(ccfg.get("timeout_s", 480)))
     try:
-        cached = json.loads(cache_path.read_text(encoding="utf-8"))
-        return {m["id"] for m in cached.get("models", [])}
-    except (OSError, json.JSONDecodeError, KeyError, TypeError):
-        return set()
+        text = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError(f"unexpected completion response: {exc}") from exc
+    if not text or not text.strip():
+        raise LLMError("empty completion")
+    return text.strip()
 
 
-def resolve_provider(cfg: dict) -> str:
-    """Resolve 'auto' against the environment: first provider with a key wins."""
-    dcfg = cfg["delegate"]
-    if not dcfg.get("enabled", True):
-        return "none"
-    provider = dcfg.get("provider", "auto")
-    if provider == "auto":
-        for name, (_, env_var) in PROVIDERS.items():
-            if os.environ.get(env_var):
-                return name
-        return "none"
-    return provider
+def consult(question: str, *, cfg: dict, out_dir: Path,
+            panel: Optional[list[str]] = None,
+            context: Optional[str] = None) -> list[dict]:
+    """Fan *question* out to the panel; write each answer to a file.
 
+    Returns one result dict per panel entry: {entry, status, path|detail,
+    seconds}. Deliberately does NO synthesis — the expensive calling model
+    reads the files it needs and draws its own conclusions. Answers land in
+    *out_dir* so tool output stays small (token frugality).
 
-def generate_code(task: str, *, context: Optional[str] = None,
-                  model: Optional[str] = None, cfg: dict) -> tuple[str, str]:
-    """Draft code for *task* with the configured cheap model.
-
-    *model* overrides the configured one — the agent picks per task from
-    list_free_models(). Returns (model, text) so the caller can attribute the
-    draft. Raises LLMError when delegation is unavailable or the call fails —
-    callers fall back to writing the code themselves.
-
-    A ':free' model always routes to OpenRouter when its key is set — the
-    ':free' suffix is OpenRouter routing syntax — with NIM as fallback for the
-    nvidia/* models it hosts (catches OpenRouter's low free-tier daily
-    limits). A bare id known from the cached NIM catalog routes straight to
-    NIM unless the provider was configured explicitly. Other non-free models
-    go to the configured provider unchanged.
+    Raises LLMError only when the whole consultation cannot run (disabled,
+    empty panel, malformed entry); per-model failures are result rows, so one
+    dead endpoint never voids the other answers.
     """
-    provider = resolve_provider(cfg)
-    if provider == "none":
-        raise LLMError("not configured — set OPENROUTER_API_KEY or NVIDIA_API_KEY "
-                       "(or delegate.provider in .memguard/config.yaml)")
-    if provider not in PROVIDERS:
-        raise LLMError(f"unknown delegate provider '{provider}' "
-                       f"(available: {', '.join(PROVIDERS)})")
+    ccfg = cfg["consult"]
+    if not ccfg.get("enabled", True):
+        raise LLMError("disabled (consult.enabled: false)")
+    entries = list(panel or ccfg.get("panel") or [])
+    if not entries:
+        raise LLMError("no panel configured — set consult.panel in "
+                       ".memguard/config.yaml (entries: provider/model-id)")
+    parsed = [(e, *parse_panel_entry(e)) for e in entries]  # fail fast on typos
+    content = question if not context else f"{question}\n\n--- material ---\n{context}"
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    dcfg = cfg["delegate"]
-    model = model or dcfg.get("model", "nvidia/nemotron-3-ultra-550b-a55b:free")
-
-    attempts: list[tuple[str, str]] = []
-    if model.endswith(":free"):
-        bare = model[: -len(":free")]  # ':free' is OpenRouter routing syntax, not NIM's
-        if os.environ.get("OPENROUTER_API_KEY"):
-            attempts.append(("openrouter", model))
-        if bare.startswith("nvidia/") and os.environ.get("NVIDIA_API_KEY"):
-            attempts.append(("nvidia", bare))
-        if not attempts:
-            if bare.startswith("nvidia/"):
-                raise LLMError("OPENROUTER_API_KEY and NVIDIA_API_KEY missing — "
-                               "set one in .env")
-            raise LLMError(f"OPENROUTER_API_KEY missing — catalog (':free') model "
-                           f"{model} is OpenRouter-only")
-    elif (os.environ.get("NVIDIA_API_KEY")
-            and dcfg.get("provider", "auto") in ("auto", "nvidia")
-            and model in _nim_catalog_ids()):
-        attempts.append(("nvidia", model))
-    else:
-        _, env_var = PROVIDERS[provider]
-        if not os.environ.get(env_var):
-            raise LLMError(f"{env_var} missing — set it in .env")
-        attempts.append((provider, model))
-
-    content = task if not context else f"{task}\n\n--- context ---\n{context}"
-    # each failure names its provider/model: "HTTP 404" alone sends the caller
-    # chasing the wrong endpoint (e.g. an OpenRouter-only model on NIM)
-    errors: list[str] = []
-    for prov, mod in attempts:
-        url, env_var = PROVIDERS[prov]
-        key = os.environ.get(env_var)
+    def one(item: tuple[str, str, str]) -> dict:
+        entry, provider, model = item
+        t0 = time.time()
         try:
-            data = _http_post_json(
-                url,
-                {
-                    "model": mod,
-                    "messages": [
-                        {"role": "system", "content": _SYSTEM_PROMPT},
-                        {"role": "user", "content": content},
-                    ],
-                    "temperature": dcfg.get("temperature", 0.2),
-                    "max_tokens": dcfg.get("max_tokens", 8192),
-                },
-                {"Authorization": f"Bearer {key}"},
-                float(dcfg.get("timeout_s", 180)),
-            )
+            text = _consult_one(provider, model, content, ccfg)
         except LLMError as exc:
-            errors.append(f"{prov} / {mod}: {exc}")
-            continue
-        try:
-            text = data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            errors.append(f"{prov} / {mod}: unexpected completion response: {exc}")
-            continue
-        if not text or not text.strip():
-            errors.append(f"{prov} / {mod}: empty completion")
-            continue
-        return mod, text
-    raise LLMError("; ".join(errors))
+            return {"entry": entry, "status": "error", "detail": str(exc)[:200],
+                    "seconds": round(time.time() - t0)}
+        path = out_dir / f"{_slug(entry)}.md"
+        path.write_text(f"# {entry}\n\n{text}\n", encoding="utf-8")
+        return {"entry": entry, "status": "ok", "path": str(path),
+                "seconds": round(time.time() - t0)}
+
+    with ThreadPoolExecutor(max_workers=min(len(parsed), 6)) as pool:
+        return list(pool.map(one, parsed))

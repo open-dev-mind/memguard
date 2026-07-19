@@ -50,17 +50,20 @@ DEFAULTS: dict[str, Any] = {
         "top": 5,
     },
     "context": {"default_budget": 1500},
-    "delegate": {
-        # Model division of labor: the main (expensive) model plans, reviews
-        # and tests; the `code_delegate` MCP tool drafts code with this cheap
-        # model instead. auto = first provider whose API key is set.
+    "consult": {
+        # Panel consultation: the main (expensive) model frames the question
+        # and synthesizes; the `consult` tool fans it out to this panel.
+        # Entries are "provider/model-id" — paid models are a human decision
+        # made here, never picked by the agent. Defaults are free NIM models.
         "enabled": True,
-        "provider": "auto",            # auto | openrouter | nvidia | none
-        "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
-        "temperature": 0.2,
-        "max_tokens": 8192,
-        "timeout_s": 180,
-        "models_ttl_h": 24,            # cache lifetime of the free-model catalog
+        "panel": ["nvidia/deepseek-ai/deepseek-v4-flash",
+                  "nvidia/z-ai/glm-5.2",
+                  "nvidia/minimaxai/minimax-m2.7"],
+        "system": None,                # override the built-in system prompt
+        "temperature": 0.4,
+        "max_tokens": 4000,
+        "timeout_s": 480,              # reasoning models can think for minutes
+        "models_ttl_h": 24,            # cache lifetime of the model catalog
     },
     "roi": {
         # WP6 stage 2: offline transcript mining — was an injected memory ever

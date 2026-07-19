@@ -30,7 +30,7 @@ def test_tools_list(conn):
     resp = _call(conn, "tools/list")
     names = {t["name"] for t in resp["result"]["tools"]}
     assert names == {"memory_search", "memory_add", "memory_get", "memory_context",
-                     "memory_supersede", "code_delegate", "models_list",
+                     "memory_supersede", "consult",
                      "handoff_get", "handoff_set",
                      "questions_list", "question_add", "question_close"}
     for t in resp["result"]["tools"]:
@@ -64,71 +64,43 @@ def test_context_tool(root, conn):
     assert "rate limit" in resp["result"]["content"][0]["text"]
 
 
-def test_code_delegate_returns_attributed_draft(conn, monkeypatch):
-    from memguard import llm
-
-    monkeypatch.setattr(
-        llm, "generate_code",
-        lambda task, context=None, model=None, cfg=None: ("cheap-model", "def foo(): ..."))
-    resp = _call(conn, "tools/call",
-                 {"name": "code_delegate", "arguments": {"task": "write foo()"}})
-    text = resp["result"]["content"][0]["text"]
-    assert resp["result"]["isError"] is False
-    assert "draft by cheap-model" in text
-    assert "def foo(): ..." in text
-
-
-def test_code_delegate_unavailable_is_not_an_error(conn, monkeypatch):
-    """No key -> instruct the agent to write the code itself, keep isError False."""
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
-    resp = _call(conn, "tools/call",
-                 {"name": "code_delegate", "arguments": {"task": "write foo()"}})
-    assert resp["result"]["isError"] is False
-    assert "unavailable" in resp["result"]["content"][0]["text"]
-
-
-def test_code_delegate_passes_model_override(conn, monkeypatch):
+def test_consult_reports_statuses_and_paths(root, conn, monkeypatch):
     from memguard import llm
 
     seen = {}
 
-    def fake_generate(task, context=None, model=None, cfg=None):
-        seen["model"] = model
-        return (model or "default", "ok")
+    def fake_consult(question, *, cfg, out_dir, panel=None, context=None):
+        seen.update(question=question, out_dir=out_dir, panel=panel, context=context)
+        return [{"entry": "nvidia/a", "status": "ok",
+                 "path": str(out_dir / "nvidia_a.md"), "seconds": 3},
+                {"entry": "moonshot/kimi-k3", "status": "error",
+                 "detail": "HTTP 429", "seconds": 1}]
 
-    monkeypatch.setattr(llm, "generate_code", fake_generate)
+    monkeypatch.setattr(llm, "consult", fake_consult)
     resp = _call(conn, "tools/call",
-                 {"name": "code_delegate",
-                  "arguments": {"task": "write foo()",
-                                "model": "poolside/laguna-m.1:free"}})
-    assert seen["model"] == "poolside/laguna-m.1:free"
-    assert "draft by poolside/laguna-m.1:free" in resp["result"]["content"][0]["text"]
-
-
-def test_models_list_renders_catalog(conn, monkeypatch):
-    from memguard import llm
-
-    monkeypatch.setattr(llm, "list_free_models",
-                        lambda cfg, refresh=False: [
-                            {"id": "a:free", "context": 100, "note": "coder"},
-                            {"id": "b:free", "context": 200, "note": "reasoner"}])
-    resp = _call(conn, "tools/call", {"name": "models_list", "arguments": {}})
+                 {"name": "consult",
+                  "arguments": {"question": "which design?", "context": "the diff",
+                                "panel": ["nvidia/a", "moonshot/kimi-k3"]}})
     text = resp["result"]["content"][0]["text"]
     assert resp["result"]["isError"] is False
-    assert "a:free" in text and "reasoner" in text and "code_delegate" in text
+    assert seen["question"] == "which design?" and seen["context"] == "the diff"
+    assert seen["panel"] == ["nvidia/a", "moonshot/kimi-k3"]
+    assert str(seen["out_dir"]).startswith(str(root / ".memguard" / "consults"))
+    assert "1 answered" in text and "nvidia_a.md" in text and "HTTP 429" in text
+    assert "synthesis is yours" in text
 
 
-def test_models_list_unavailable_falls_back_to_default(conn, monkeypatch):
+def test_consult_unavailable_is_not_an_error(root, conn, monkeypatch):
+    """No panel/keys -> instruct the agent to proceed alone, keep isError False."""
     from memguard import llm
 
-    def boom(cfg, refresh=False):
-        raise llm.LLMError("offline")
-
-    monkeypatch.setattr(llm, "list_free_models", boom)
-    resp = _call(conn, "tools/call", {"name": "models_list", "arguments": {}})
+    monkeypatch.setattr(llm, "consult",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            llm.LLMError("no panel configured")))
+    resp = _call(conn, "tools/call",
+                 {"name": "consult", "arguments": {"question": "q"}})
     assert resp["result"]["isError"] is False
-    assert "default model" in resp["result"]["content"][0]["text"]
+    assert "unavailable" in resp["result"]["content"][0]["text"]
 
 
 def test_unknown_tool_is_tool_error_not_crash(conn):

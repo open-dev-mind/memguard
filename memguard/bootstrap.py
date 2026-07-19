@@ -60,13 +60,18 @@ rules:                  # the rules layer protects itself from the agent
   allow_self_edit: false  # true = agent may edit rules.yaml/config.yaml (not recommended)
 context:
   default_budget: 1500
-delegate:               # cheap-model code drafting via the code_delegate tool
+consult:                # panel consultation via the consult tool (`memguard consult`)
   enabled: true
-  provider: auto        # auto | openrouter | nvidia | none  (auto = first key found)
-  model: nvidia/nemotron-3-ultra-550b-a55b:free   # default; agent may pick per task
-  max_tokens: 8192
-  temperature: 0.2
-  models_ttl_h: 24      # cache lifetime of the free-model catalog (models_list)
+  panel:                # provider/model-id; paid entries are YOUR decision, made here
+    - nvidia/deepseek-ai/deepseek-v4-flash
+    - nvidia/z-ai/glm-5.2
+    - nvidia/minimaxai/minimax-m2.7
+    # - moonshot/kimi-k3            # paid (KIMI_API_KEY); thinks minutes, answers well
+    # - gemini/gemini-3.5-flash     # paid (GEMINI_API_KEY)
+    # - openrouter/qwen/qwen3-coder # paid (OPENROUTER_API_KEY)
+  max_tokens: 4000
+  timeout_s: 480        # reasoning models can think for minutes
+  models_ttl_h: 24      # cache lifetime of the model catalog (memguard models)
 verify:                 # experimental (Claude only): flag claims not backed by a tool call
   enabled: false
 """
@@ -140,15 +145,14 @@ _WORKLOG_LINES = """\
 - Raise any unresolved concern or conflict with `question_add`; it stays
   surfaced until you `question_close` it. Do not silently drop open questions."""
 
-_DELEGATE_LINES = """\
-- Division of labor across models: YOU (the expensive model) plan, decide,
-  review and test; the WRITING of non-trivial code goes to a cheap model via
-  the `code_delegate` tool (self-contained task + the relevant existing code in
-  `context`). Check `models_list` once per session and pick the model per task
-  with the `model` argument — a coding model to write code, a stronger
-  reasoning model to review or draft tests. Review every draft before applying
-  — you own the result. If a tool answers "unavailable", write the code
-  yourself."""
+_CONSULT_LINES = """\
+- Before a big decision (design, architecture, a plan or diff worth a second
+  opinion), fan it out with the `consult` tool: a self-contained question plus
+  the relevant material in `context`. The configured panel answers into
+  `.memguard/consults/`; read the files you need and synthesize yourself — you
+  own the conclusion. Panel and spending are configured by the human in
+  `config.yaml`, never chosen by you. If the tool answers "unavailable",
+  proceed on your own judgment."""
 
 CLAUDE_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
@@ -156,7 +160,7 @@ Persistent project memory via MCP tools (`memory_search`, `memory_add`,
 `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
-{_DELEGATE_LINES}
+{_CONSULT_LINES}
 - When compacting the conversation, the summary MUST preserve: the list of
   files modified this session, the exact commands used to build/test, and the
   current goal + next step (mirror them into `handoff_set` before compaction).
@@ -170,7 +174,7 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 `memory_add`, `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
-{_DELEGATE_LINES}
+{_CONSULT_LINES}
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
   hard constraint. There are no enforcement hooks in this CLI — YOU are the
   enforcement.
@@ -182,7 +186,7 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 `memory_add`, `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
-{_DELEGATE_LINES}
+{_CONSULT_LINES}
 - The server is registered globally, outside this project — pass `project_dir`
   (this project's absolute root path) with every memguard tool call.
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a
@@ -199,7 +203,7 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
 `memory_add`, `memory_context`):
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
-{_DELEGATE_LINES}
+{_CONSULT_LINES}
 - The server resolves the project from its working directory; if it runs with
   a cwd outside this project (registered globally), pass `project_dir` (this
   project's absolute root path) with every memguard tool call.
@@ -334,7 +338,8 @@ KIMI_HOOK_DEFS: list[dict] = [
     {"event": "PreCompact", "command": _HOOK_CMD + "pre-compact", "timeout": 60},
 ]
 
-GITIGNORE_LINES = [".memguard/memory.db", ".memguard/memory.db-wal", ".memguard/memory.db-shm"]
+GITIGNORE_LINES = [".memguard/memory.db", ".memguard/memory.db-wal", ".memguard/memory.db-shm",
+                   ".memguard/consults/"]
 
 
 def _write_if_missing(path: Path, content: str, echo: Callable[[str], None]) -> None:

@@ -3,8 +3,8 @@
 Subcommands:
   init     — wire memory + rules into a project (idempotent)
   add / search / context / stats / reembed / gc — work with memory by hand
-  delegate — draft code with a cheap model (code_delegate by hand)
-  models   — list the free OpenRouter models available for delegation
+  consult  — fan a question out to the configured model panel
+  models   — list free models usable in consult panels
   serve    — run the MCP server (stdio) for AI CLIs
   hook     — hook dispatcher used by .claude/settings.json (not for humans)
   rules    — show / validate .memguard/rules.yaml
@@ -157,32 +157,41 @@ def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, 
 
 
 @cli.command()
-@click.argument("task")
+@click.argument("question")
 @click.option("--context-file", "context_files", multiple=True,
               type=click.Path(exists=True),
-              help="File(s) inlined as context for the cheap model (repeatable).")
-@click.option("--model", "model", default=None,
-              help="Model id to use instead of the configured default "
-                   "(see `memguard models`).")
-def delegate(task, context_files, model) -> None:
-    """Draft code for TASK with the configured cheap model (prints the draft)."""
+              help="File(s) inlined as material for the panel (repeatable).")
+@click.option("--models", "models_csv", default=None,
+              help="Comma-separated provider/model-id entries overriding "
+                   "consult.panel (see `memguard models`).")
+def consult(question, context_files, models_csv) -> None:
+    """Fan QUESTION out to the configured model panel; answers land in files."""
+    import datetime  # noqa: PLC0415
+
     from memguard import llm  # noqa: PLC0415
 
+    root = _project_root()
     ctx = "\n\n".join(f"--- {p} ---\n{Path(p).read_text(encoding='utf-8')}"
                       for p in context_files) or None
+    panel = [m.strip() for m in models_csv.split(",")] if models_csv else None
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = root / db.DIR_NAME / "consults" / stamp
     try:
-        model, text = llm.generate_code(task, context=ctx, model=model,
-                                        cfg=load_config())
+        results = llm.consult(question, cfg=load_config(), out_dir=out_dir,
+                              panel=panel, context=ctx)
     except llm.LLMError as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"[draft by {model} - review before applying]\n")
-    click.echo(text)
+    for r in results:
+        click.echo(f"{r['status']:5} {r['entry']} ({r['seconds']}s)  "
+                   + (r.get("path") or r.get("detail", "")))
+    ok = sum(r["status"] == "ok" for r in results)
+    click.echo(f"{ok}/{len(results)} answered -> {out_dir}")
 
 
 @cli.command()
 @click.option("--refresh", is_flag=True, help="Bypass the cache and re-fetch.")
 def models(refresh) -> None:
-    """List the free models (OpenRouter + NVIDIA NIM) available for delegation."""
+    """List free models (OpenRouter + NVIDIA NIM) usable in consult panels."""
     from memguard import llm  # noqa: PLC0415
 
     try:

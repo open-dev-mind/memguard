@@ -153,56 +153,37 @@ TOOLS = [
         },
     },
     {
-        "name": "code_delegate",
+        "name": "consult",
         "description": (
-            "Draft code with the project's configured cheap model instead of writing it "
-            "yourself. Division of labor: YOU plan, decide, review and test; the cheap "
-            "model types the code. Use it for any non-trivial code writing. Give a "
-            "self-contained task (goal, target files, interfaces, constraints) and paste "
-            "the relevant existing code into `context` — the model sees nothing else. "
-            "ALWAYS review the returned draft before applying it; you own the result."
+            "Fan one question out to the project's configured model panel and get "
+            "independent written opinions back as files. Use it before big decisions "
+            "(design, architecture, review of a plan or diff) — NOT for writing code. "
+            "Give a self-contained question and paste the relevant material into "
+            "`context`; the panel sees nothing else. Answers land in "
+            ".memguard/consults/; read the files you need and do the synthesis "
+            "yourself — you own the conclusion."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task": {
+                "question": {
                     "type": "string",
-                    "description": ("Self-contained spec of the code to write: goal, "
-                                    "expected interface, constraints, style notes."),
+                    "description": ("Self-contained question: what is being decided, "
+                                    "what feedback is wanted."),
                 },
                 "context": {
                     "type": "string",
-                    "description": ("Relevant existing code/docs pasted verbatim "
-                                    "(signatures to match, surrounding code, examples)."),
+                    "description": ("Relevant material pasted verbatim "
+                                    "(design notes, diff, code)."),
                 },
-                "model": {
-                    "type": "string",
-                    "description": ("Exact model id to use instead of the configured "
-                                    "default — pick it per task from `models_list` "
-                                    "(coding model for code, stronger reasoning model "
-                                    "for review/test drafts)."),
+                "panel": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": ("Override the configured consult.panel for this "
+                                    "call (entries: provider/model-id)."),
                 },
                 "project_dir": _PROJECT_DIR_PROP,
             },
-            "required": ["task"],
-        },
-    },
-    {
-        "name": "models_list",
-        "description": (
-            "List the free models available for delegation (OpenRouter ':free' catalog + "
-            "NVIDIA NIM endpoints), each with id, provider and purpose. Check it once per "
-            "session before using `code_delegate`, then pick the model per task via its "
-            "`model` argument: a coding model to write code, a stronger reasoning model "
-            "to review or draft tests. Cached ~24h."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "refresh": {"type": "boolean", "default": False,
-                            "description": "Bypass the cache and re-fetch the catalog."},
-                "project_dir": _PROJECT_DIR_PROP,
-            },
+            "required": ["question"],
         },
     },
     {
@@ -452,29 +433,31 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
             if b:
                 blocks.append(b)
         return _text_result("\n\n".join(blocks) or "Memory is empty.")
-    if name == "code_delegate":
+    if name == "consult":
+        import datetime  # noqa: PLC0415
+
         try:
-            model, text = llm.generate_code(args["task"], context=args.get("context"),
-                                            model=args.get("model"), cfg=cfg)
-        except llm.LLMError as exc:
-            # Not isError: delegation degrades to normal work, it never blocks it.
-            return _text_result(f"Code delegation unavailable ({exc}). Write this "
-                                "code yourself and mention delegation was skipped.")
-        return _text_result(f"[draft by {model} — review before applying]\n\n{text}")
-    if name == "models_list":
+            root = _resolve_root(args)
+        except FileNotFoundError as exc:
+            return _text_result(str(exc), is_error=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_dir = root / db.DIR_NAME / "consults" / stamp
         try:
-            models = llm.list_models(cfg, refresh=bool(args.get("refresh")))
+            results = llm.consult(args["question"], cfg=cfg, out_dir=out_dir,
+                                  panel=args.get("panel"),
+                                  context=args.get("context"))
         except llm.LLMError as exc:
-            return _text_result(f"Model catalog unavailable ({exc}) — use the "
-                                "configured default model.")
-        if not models:
-            return _text_result("No free models in the catalog right now — use the "
-                                "configured default model.")
-        lines = [f"- {m['id']} [{m.get('provider', 'openrouter')}]"
-                 f" (ctx {m['context'] or '?'}): {m['note']}" for m in models]
+            # Not isError: consultation degrades to normal work, never blocks it.
+            return _text_result(f"Consultation unavailable ({exc}). Proceed on "
+                                "your own judgment and mention the panel was skipped.")
+        ok = sum(r["status"] == "ok" for r in results)
+        lines = [f"- {r['status']:5} {r['entry']} ({r['seconds']}s): "
+                 + (r.get("path") or r.get("detail", ""))
+                 for r in results]
         return _text_result(
-            "Free models (openrouter = ':free' catalog, nvidia = NIM endpoint) — "
-            "pick per task, pass as `model` to code_delegate:\n" + "\n".join(lines))
+            f"Consulted {len(results)} model(s), {ok} answered -> {out_dir}\n"
+            + "\n".join(lines)
+            + "\nRead the answer files you need; the synthesis is yours.")
     if name == "handoff_get":
         row = worklog.get_handoff(conn)
         if row is None:

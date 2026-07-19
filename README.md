@@ -391,6 +391,17 @@ precompact:
   enabled: true         # snapshot stanu pracy do handoffu przed kompakcją
 rules:
   allow_self_edit: false  # true = agent może edytować rules.yaml/config.yaml (odradzane)
+consult:
+  enabled: true
+  panel:                # provider/model-id; płatne wpisy to TWOJA decyzja, podjęta tutaj
+    - nvidia/deepseek-ai/deepseek-v4-flash
+    - nvidia/z-ai/glm-5.2
+    - nvidia/minimaxai/minimax-m2.7
+    # - moonshot/kimi-k3            # płatny (KIMI_API_KEY); myśli minutami, odpowiada świetnie
+    # - gemini/gemini-3.5-flash     # płatny (GEMINI_API_KEY)
+    # - openrouter/qwen/qwen3-coder # płatny (OPENROUTER_API_KEY)
+  max_tokens: 4000
+  timeout_s: 480        # modele rozumujące potrafią myśleć minutami
 ```
 
 Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[local-embeddings]"`.
@@ -484,6 +495,32 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.6.0 — 2026-07-19
+Delegacja kodu ustępuje konsultacji panelowej (wniosek z ankiety 6 modeli).
+
+- **Nowe narzędzie `consult`** (MCP + CLI `memguard consult`): jedno pytanie
+  (+ materiał w `context`) wachlarzem do panelu modeli; każda odpowiedź ląduje
+  w `.memguard/consults/<znacznik>/<model>.md`, a narzędzie zwraca tylko
+  statusy i ścieżki (oszczędność tokenów). Świadomie BEZ syntezy — czyta i
+  wnioskuje drogi model wołający. Awaria jednego modelu nie unieważnia
+  pozostałych odpowiedzi; brak panelu/kluczy degraduje się do zwykłej pracy.
+- **Panel wyłącznie z `consult.panel` w config.yaml** (wpisy
+  `provider/model-id`) — płatne modele to decyzja człowieka zapisana w pliku
+  chronionym strażą `memguard-self-protection`, nigdy wybór agenta. Domyślny
+  panel: darmowe modele NIM (jedyne bez limitów w praktyce); płatne przykłady
+  zakomentowane.
+- **Nowi providerzy przez ten sam seam chat-completions, bez SDK**: Moonshot
+  (`KIMI_API_KEY`) i Gemini (`GEMINI_API_KEY`, endpoint zgodny z OpenAI) obok
+  OpenRoutera i NVIDIA NIM. Kwirki per provider w kodzie — zweryfikowane żywo:
+  Moonshot odrzuca każde `temperature` poza 1 w całej platformie.
+- **`code_delegate` i `models_list` znikają z MCP** (12 → 11 narzędzi —
+  pierwszy krok redukcji stałego podatku tokenowego opisów, zmierzonego na
+  ~2,5 tys. tokenów/sesję). Katalog modeli zostaje w CLI: `memguard models`
+  służy do układania panelu. Komenda `memguard delegate` usunięta.
+- Bloki instrukcji (CLAUDE.md/GEMINI.md/AGENTS.md/.clinerules) uczą teraz
+  konsultacji przed dużymi decyzjami zamiast delegowania pisania kodu;
+  `.memguard/consults/` dopisane do .gitignore.
 
 ### 0.5.1 — 2026-07-19
 Naprawa kodowania kanałów maszynowych na Windows.

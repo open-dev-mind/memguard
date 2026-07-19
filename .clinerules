@@ -19,14 +19,13 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
   (goal / progress / next step) so the next session continues, not restarts.
 - Raise any unresolved concern or conflict with `question_add`; it stays
   surfaced until you `question_close` it. Do not silently drop open questions.
-- Division of labor across models: YOU (the expensive model) plan, decide,
-  review and test; the WRITING of non-trivial code goes to a cheap model via
-  the `code_delegate` tool (self-contained task + the relevant existing code in
-  `context`). Check `models_list` once per session and pick the model per task
-  with the `model` argument — a coding model to write code, a stronger
-  reasoning model to review or draft tests. Review every draft before applying
-  — you own the result. If a tool answers "unavailable", write the code
-  yourself.
+- Before a big decision (design, architecture, a plan or diff worth a second
+  opinion), fan it out with the `consult` tool: a self-contained question plus
+  the relevant material in `context`. The configured panel answers into
+  `.memguard/consults/`; read the files you need and synthesize yourself — you
+  own the conclusion. Panel and spending are configured by the human in
+  `config.yaml`, never chosen by you. If the tool answers "unavailable",
+  proceed on your own judgment.
 - The server is registered globally, outside this project — pass `project_dir`
   (this project's absolute root path) with every memguard tool call.
 - Read `.memguard/rules.yaml` at session start and treat every enabled rule as a

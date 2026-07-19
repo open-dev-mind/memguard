@@ -168,3 +168,27 @@ def test_hook_stdout_is_utf8_despite_legacy_locale(tmp_path):
                        cwd=tmp_path, env=env, timeout=60)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
     assert goal in r.stdout.decode("utf-8")
+
+
+def test_consult_command_prints_statuses(root, monkeypatch):
+    from memguard import llm
+
+    def fake_consult(question, *, cfg, out_dir, panel=None, context=None):
+        assert question == "which db?" and panel == ["nvidia/a", "moonshot/kimi-k3"]
+        return [{"entry": "nvidia/a", "status": "ok",
+                 "path": str(out_dir / "nvidia_a.md"), "seconds": 2},
+                {"entry": "moonshot/kimi-k3", "status": "error",
+                 "detail": "HTTP 429", "seconds": 1}]
+
+    monkeypatch.setattr(llm, "consult", fake_consult)
+    r = _invoke(["consult", "which db?", "--models", "nvidia/a, moonshot/kimi-k3"])
+    assert r.exit_code == 0, r.output
+    assert "1/2 answered" in r.output and "HTTP 429" in r.output
+
+
+def test_consult_command_refuses_without_project(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMGUARD_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    r = CliRunner(mix_stderr=False).invoke(cli, ["consult", "q"])
+    assert r.exit_code != 0 and "memguard init" in r.stderr
+    assert not (tmp_path / ".memguard").exists()

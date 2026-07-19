@@ -1,4 +1,4 @@
-"""Delegation seam: provider resolution and chat-completions shape (no network)."""
+"""Consultation seam: panel parsing, fan-out, quirks; model catalog (no network)."""
 
 from __future__ import annotations
 
@@ -10,165 +10,158 @@ import pytest
 from memguard import llm
 
 
-def _cfg(provider="auto", model="nvidia/nemotron-3-ultra-550b-a55b:free", enabled=True):
-    return {"delegate": {"enabled": enabled, "provider": provider, "model": model,
-                         "temperature": 0.2, "max_tokens": 8192, "timeout_s": 180}}
+def _cfg(panel=None, enabled=True, **over):
+    c = {"enabled": enabled,
+         "panel": panel if panel is not None else ["nvidia/deepseek-ai/dsv4"],
+         "system": None, "temperature": 0.4, "max_tokens": 4000,
+         "timeout_s": 480, "models_ttl_h": 24}
+    c.update(over)
+    return {"consult": c}
 
 
-def _no_keys(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+def _ok_post(url, payload, headers, timeout_s):
+    return {"choices": [{"message": {"content": f"answer from {payload['model']}"}}]}
 
 
-def test_resolve_auto_without_keys(monkeypatch):
-    _no_keys(monkeypatch)
-    assert llm.resolve_provider(_cfg()) == "none"
+# --- panel entry parsing ---------------------------------------------------- #
+
+def test_parse_panel_entry_splits_on_first_slash():
+    assert llm.parse_panel_entry("nvidia/deepseek-ai/deepseek-v4-flash") == \
+        ("nvidia", "deepseek-ai/deepseek-v4-flash")
+    assert llm.parse_panel_entry("moonshot/kimi-k3") == ("moonshot", "kimi-k3")
+    assert llm.parse_panel_entry("gemini/gemini-3.5-flash") == \
+        ("gemini", "gemini-3.5-flash")
 
 
-def test_resolve_auto_prefers_openrouter(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    assert llm.resolve_provider(_cfg()) == "openrouter"
+@pytest.mark.parametrize("entry", ["kimi-k3", "banana/model", "nvidia/", "openrouter"])
+def test_parse_panel_entry_rejects_malformed(entry):
+    with pytest.raises(llm.LLMError, match="invalid panel entry"):
+        llm.parse_panel_entry(entry)
 
 
-def test_resolve_auto_falls_back_to_nvidia(monkeypatch):
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    assert llm.resolve_provider(_cfg()) == "nvidia"
+# --- consult ---------------------------------------------------------------- #
+
+def test_consult_disabled_raises(tmp_path):
+    with pytest.raises(llm.LLMError, match="disabled"):
+        llm.consult("q", cfg=_cfg(enabled=False), out_dir=tmp_path / "out")
 
 
-def test_disabled_wins_over_keys(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    assert llm.resolve_provider(_cfg(enabled=False)) == "none"
+def test_consult_empty_panel_raises(tmp_path):
+    with pytest.raises(llm.LLMError, match="no panel configured"):
+        llm.consult("q", cfg=_cfg(panel=[]), out_dir=tmp_path / "out")
 
 
-def test_unconfigured_raises(monkeypatch):
-    _no_keys(monkeypatch)
-    with pytest.raises(llm.LLMError, match="not configured"):
-        llm.generate_code("write foo()", cfg=_cfg())
-
-
-def test_explicit_provider_missing_key_raises(monkeypatch):
-    _no_keys(monkeypatch)
-    with pytest.raises(llm.LLMError, match="OPENROUTER_API_KEY"):
-        llm.generate_code("write foo()", cfg=_cfg("openrouter"))
-
-
-def test_unknown_provider_raises(monkeypatch):
-    with pytest.raises(llm.LLMError, match="unknown"):
-        llm.generate_code("write foo()", cfg=_cfg("banana"))
-
-
-def test_openrouter_request_shape(monkeypatch):
-    seen = {}
-
-    def fake_post(url, payload, headers, timeout_s):
-        seen.update(url=url, payload=payload, headers=headers, timeout_s=timeout_s)
-        return {"choices": [{"message": {"content": "def foo(): ..."}}]}
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    model, text = llm.generate_code("write foo()", context="existing code",
-                                    cfg=_cfg("openrouter"))
-    assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
-    assert text == "def foo(): ..."
-    assert seen["url"].startswith("https://openrouter.ai/")
-    assert seen["headers"]["Authorization"] == "Bearer sk-or-x"
-    assert seen["payload"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
-    assert seen["payload"]["messages"][0]["role"] == "system"
-    assert "existing code" in seen["payload"]["messages"][1]["content"]
-
-
-def test_nvidia_strips_free_suffix(monkeypatch):
-    """':free' is OpenRouter routing syntax — NIM gets the bare model id."""
-    seen = {}
-
-    def fake_post(url, payload, headers, timeout_s):
-        seen.update(url=url, payload=payload)
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    model, _ = llm.generate_code("write foo()", cfg=_cfg("nvidia"))
-    assert model == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert seen["payload"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert seen["url"].startswith("https://integrate.api.nvidia.com/")
-
-
-def test_free_model_routes_to_openrouter_despite_nvidia_provider(monkeypatch):
-    """A catalog (':free') model goes to OpenRouter even when the configured
-    provider is nvidia — the catalog is OpenRouter-only."""
-    seen = {}
-
-    def fake_post(url, payload, headers, timeout_s):
-        seen.update(url=url, payload=payload)
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    model, _ = llm.generate_code("write foo()", cfg=_cfg("nvidia"))
-    assert seen["url"].startswith("https://openrouter.ai/")
-    assert model == "nvidia/nemotron-3-ultra-550b-a55b:free"
-
-
-def test_free_model_falls_back_to_nim(monkeypatch):
-    """OpenRouter failure (e.g. free-tier 429) falls back to NIM for nvidia/*."""
-    calls = []
-
-    def fake_post(url, payload, headers, timeout_s):
-        calls.append((url, payload["model"]))
-        if url.startswith("https://openrouter.ai/"):
-            raise llm.LLMError("HTTP 429: rate-limited")
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    model, text = llm.generate_code("write foo()", cfg=_cfg())
-    assert text == "ok"
-    assert model == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert calls == [
-        ("https://openrouter.ai/api/v1/chat/completions",
-         "nvidia/nemotron-3-ultra-550b-a55b:free"),
-        ("https://integrate.api.nvidia.com/v1/chat/completions",
-         "nvidia/nemotron-3-ultra-550b-a55b"),
-    ]
-
-
-def test_free_model_without_openrouter_key_is_a_clear_error(monkeypatch):
-    """No NIM fallback for models NIM does not host — clear error instead of 404."""
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    with pytest.raises(llm.LLMError, match="OpenRouter-only"):
-        llm.generate_code("write foo()", model="qwen/qwen3-coder:free", cfg=_cfg())
-
-
-def test_all_attempts_fail_lists_every_error(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+def test_consult_malformed_entry_fails_fast(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "_http_post_json",
-                        lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("HTTP 500")))
-    with pytest.raises(llm.LLMError,
-                       match=r"openrouter / .*HTTP 500; nvidia / .*HTTP 500"):
-        llm.generate_code("write foo()", cfg=_cfg())
+                        lambda *a, **k: pytest.fail("must not call out"))
+    out = tmp_path / "out"
+    with pytest.raises(llm.LLMError, match="invalid panel entry"):
+        llm.consult("q", cfg=_cfg(panel=["nvidia/ok-model", "nonsense"]), out_dir=out)
+    assert not out.exists() or not list(out.iterdir())
 
 
-def test_model_override_beats_config(monkeypatch):
+def test_consult_fans_out_and_writes_files(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_post(url, payload, headers, timeout_s):
+        seen.append((url, payload, headers, timeout_s))
+        return _ok_post(url, payload, headers, timeout_s)
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-x")
+    monkeypatch.setattr(llm, "_http_post_json", fake_post)
+    out = tmp_path / "out"
+    results = llm.consult("big question", context="the diff",
+                          cfg=_cfg(panel=["nvidia/deepseek-ai/dsv4",
+                                          "moonshot/kimi-k2.7-code"]),
+                          out_dir=out)
+    assert [r["status"] for r in results] == ["ok", "ok"]
+    for r in results:
+        text = (out / f"{llm._slug(r['entry'])}.md").read_text(encoding="utf-8")
+        assert text.startswith(f"# {r['entry']}\n") and "answer from" in text
+        assert r["path"].endswith(".md")
+    urls = sorted(u for u, *_ in seen)
+    assert urls[0].startswith("https://api.moonshot.ai/")
+    assert urls[1].startswith("https://integrate.api.nvidia.com/")
+    for _u, payload, headers, timeout_s in seen:
+        assert payload["messages"][0]["role"] == "system"
+        assert "big question" in payload["messages"][1]["content"]
+        assert "the diff" in payload["messages"][1]["content"]
+        assert timeout_s == 480.0
+    auth = {h["Authorization"] for _u, _p, h, _t in seen}
+    assert auth == {"Bearer nvapi-x", "Bearer sk-kimi-x"}
+
+
+def test_consult_moonshot_quirk_forces_temperature_1(tmp_path, monkeypatch):
+    """Verified live: Moonshot rejects any temperature but 1 platform-wide
+    (kimi-k3 AND kimi-k2.7-code) — the quirk is per provider, not per model."""
     seen = {}
 
     def fake_post(url, payload, headers, timeout_s):
-        seen["payload"] = payload
-        return {"choices": [{"message": {"content": "ok"}}]}
+        seen[payload["model"]] = payload["temperature"]
+        return _ok_post(url, payload, headers, timeout_s)
 
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
+    monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-x")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
     monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    model, _ = llm.generate_code("write foo()", model="poolside/laguna-m.1:free",
-                                 cfg=_cfg("openrouter"))
-    assert model == "poolside/laguna-m.1:free"
-    assert seen["payload"]["model"] == "poolside/laguna-m.1:free"
+    llm.consult("q", cfg=_cfg(panel=["moonshot/kimi-k3", "moonshot/kimi-k2.7-code",
+                                     "nvidia/other"]),
+                out_dir=tmp_path / "out")
+    assert seen["kimi-k3"] == 1          # quirk wins over the configured 0.4
+    assert seen["kimi-k2.7-code"] == 1
+    assert seen["other"] == 0.4
 
+
+def test_consult_one_failure_never_voids_other_answers(tmp_path, monkeypatch):
+    def fake_post(url, payload, headers, timeout_s):
+        if payload["model"] == "bad":
+            raise llm.LLMError("HTTP 429: rate-limited")
+        return _ok_post(url, payload, headers, timeout_s)
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(llm, "_http_post_json", fake_post)
+    results = llm.consult("q", cfg=_cfg(panel=["nvidia/bad", "nvidia/good"]),
+                          out_dir=tmp_path / "out")
+    by = {r["entry"]: r for r in results}
+    assert by["nvidia/bad"]["status"] == "error"
+    assert "429" in by["nvidia/bad"]["detail"]
+    assert by["nvidia/good"]["status"] == "ok"
+    assert (tmp_path / "out" / "nvidia_good.md").exists()
+
+
+def test_consult_missing_key_is_an_error_row(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(llm, "_http_post_json",
+                        lambda *a, **k: pytest.fail("no key -> no call"))
+    results = llm.consult("q", cfg=_cfg(panel=["gemini/gemini-3.5-flash"]),
+                          out_dir=tmp_path / "out")
+    assert results[0]["status"] == "error"
+    assert "GEMINI_API_KEY" in results[0]["detail"]
+
+
+def test_consult_custom_system_prompt(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_post(url, payload, headers, timeout_s):
+        seen["system"] = payload["messages"][0]["content"]
+        return _ok_post(url, payload, headers, timeout_s)
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(llm, "_http_post_json", fake_post)
+    llm.consult("q", cfg=_cfg(system="be brief"), out_dir=tmp_path / "out")
+    assert seen["system"] == "be brief"
+
+
+@pytest.mark.parametrize("response", [{"weird": True},
+                                      {"choices": [{"message": {"content": "  "}}]}])
+def test_consult_bad_or_empty_response_is_an_error_row(tmp_path, monkeypatch, response):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(llm, "_http_post_json", lambda *a, **k: response)
+    results = llm.consult("q", cfg=_cfg(), out_dir=tmp_path / "out")
+    assert results[0]["status"] == "error"
+
+
+# --- OpenRouter free catalog ------------------------------------------------ #
 
 _CATALOG = {"data": [
     {"id": "poolside/laguna-m.1:free", "context_length": 262144,
@@ -231,31 +224,7 @@ def test_list_free_models_no_cache_no_network_raises(tmp_path, monkeypatch):
         llm.list_free_models(_cfg(), cache_path=tmp_path / "none.json")
 
 
-def test_http_error_names_provider_and_model(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
-    monkeypatch.setattr(llm, "_http_post_json",
-                        lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("HTTP 429")))
-    with pytest.raises(llm.LLMError,
-                       match=r"openrouter / qwen/qwen3-coder:free: HTTP 429"):
-        llm.generate_code("write foo()", model="qwen/qwen3-coder:free", cfg=_cfg())
-
-
-def test_bad_response_raises(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setattr(llm, "_http_post_json", lambda *a, **k: {"weird": True})
-    with pytest.raises(llm.LLMError, match="unexpected"):
-        llm.generate_code("write foo()", cfg=_cfg("openrouter"))
-
-
-def test_empty_completion_raises(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setattr(
-        llm, "_http_post_json",
-        lambda *a, **k: {"choices": [{"message": {"content": "  "}}]})
-    with pytest.raises(llm.LLMError, match="empty"):
-        llm.generate_code("write foo()", cfg=_cfg("openrouter"))
-
+# --- NVIDIA NIM catalog ----------------------------------------------------- #
 
 _NIM = {"data": [{"id": "nvidia/big-chat"}, {"id": "meta/small-chat"},
                  {"id": "baai/embedder"}]}
@@ -407,44 +376,3 @@ def test_list_models_both_down_raises(monkeypatch):
                             llm.LLMError("nim down")))
     with pytest.raises(llm.LLMError, match=r"openrouter.*nvidia"):
         llm.list_models(_cfg())
-
-
-def _write_nim_cache():
-    cache = llm.user_root() / "nim_models_cache.json"
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"fetched_at": 0, "models": [
-        {"id": "deepseek-ai/dsv4", "context": 0, "note": ""}]}), encoding="utf-8")
-
-
-def test_nim_catalog_model_routes_to_nim(monkeypatch):
-    """A bare id picked from the NIM catalog goes straight to NIM, not to the
-    auto-resolved provider (which would be OpenRouter and 404 there)."""
-    _write_nim_cache()
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    seen = {}
-
-    def fake_post(url, payload, headers, timeout_s):
-        seen.update(url=url, payload=payload)
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    model, _ = llm.generate_code("t", model="deepseek-ai/dsv4", cfg=_cfg())
-    assert model == "deepseek-ai/dsv4"
-    assert seen["url"].startswith("https://integrate.api.nvidia.com/")
-    assert seen["payload"]["model"] == "deepseek-ai/dsv4"
-
-
-def test_explicit_openrouter_beats_nim_catalog_routing(monkeypatch):
-    _write_nim_cache()
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
-    seen = {}
-
-    def fake_post(url, payload, headers, timeout_s):
-        seen.update(url=url)
-        return {"choices": [{"message": {"content": "ok"}}]}
-
-    monkeypatch.setattr(llm, "_http_post_json", fake_post)
-    llm.generate_code("t", model="deepseek-ai/dsv4", cfg=_cfg("openrouter"))
-    assert seen["url"].startswith("https://openrouter.ai/")
