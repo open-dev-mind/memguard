@@ -485,6 +485,22 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 ## Historia wersji
 
+### 0.5.1 — 2026-07-19
+Naprawa kodowania kanałów maszynowych na Windows.
+
+- **Serwer MCP i hooki wymuszają UTF-8 na stdio**: Python dekodował stdin/stdout
+  w stronie kodowej konsoli (cp1250 na polskim Windows), a CLI AI śle UTF-8 —
+  polskie znaki w treści pamięci psuły się PRZED parsowaniem JSON i lądowały
+  w bazie jako mojibake („testów" → „testĂłw"); stdout hooków szedł w cp1250
+  i klient czytał go jako UTF-8 (krzaczki w blokach sesyjnych). `serve` i `hook`
+  robią teraz `reconfigure(encoding="utf-8")` na stdin/stdout/stderr; komendy
+  dla człowieka bez zmian. Testy regresyjne spawnują prawdziwy subprocess
+  z `PYTHONIOENCODING=cp1250`, więc pilnują tego także na CI z UTF-8.
+- Uszkodzone wcześniej wpisy w bazie tego repo naprawione round-tripem
+  cp1250→utf-8 (15 pól; embeddingi naprawionych wpisów przeliczone).
+  Po aktualizacji zrestartuj sesje agentów — działający serwer MCP trzyma
+  stare kodowanie do restartu.
+
 ### 0.5.0 — 2026-07-19
 Pakiet utwardzeń warstwy reguł i integracji (review bezpieczeństwa).
 

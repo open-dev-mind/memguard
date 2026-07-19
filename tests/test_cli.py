@@ -144,3 +144,27 @@ def test_user_scope_commands_work_without_project(tmp_path, monkeypatch):
     r = _invoke(["search", "preference", "--mode=fts", "--scope=user"])
     assert r.exit_code == 0 and "personal preference" in r.output
     assert not (tmp_path / ".memguard").exists()
+
+
+def test_hook_stdout_is_utf8_despite_legacy_locale(tmp_path):
+    """Hook stdout is read by the AI CLI as UTF-8; without forcing the
+    encoding, Windows emits it in the console codepage and the injected
+    context shows mojibake. PYTHONIOENCODING simulates that locale."""
+    import os
+    import subprocess
+    import sys
+
+    (tmp_path / ".memguard").mkdir()
+    env = {**os.environ, "PYTHONIOENCODING": "cp1250",
+           "MEMGUARD_HOME": str(tmp_path / "mg-home")}
+    goal = "przełączyć kolejkę na żółty tryb (ąćęłńóśźż)"
+    r = subprocess.run([sys.executable, "-m", "memguard", "handoff",
+                        "--goal", goal],
+                       capture_output=True, cwd=tmp_path, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    payload = json.dumps({"cwd": str(tmp_path)}, ensure_ascii=False)
+    r = subprocess.run([sys.executable, "-m", "memguard", "hook", "session-start"],
+                       input=payload.encode("utf-8"), capture_output=True,
+                       cwd=tmp_path, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert goal in r.stdout.decode("utf-8")

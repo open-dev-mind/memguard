@@ -499,11 +499,24 @@ def questions_close(qid) -> None:
 # integration surfaces
 # --------------------------------------------------------------------------- #
 
+def _force_utf8_stdio() -> None:
+    """Machine-to-machine channels (MCP serve, hooks) speak UTF-8 both ways.
+    Without this, Windows decodes stdio in the console codepage (cp1250 on
+    Polish systems): UTF-8 payloads from the AI CLI get mangled BEFORE the
+    JSON parse, so non-ASCII memory content is stored corrupted — and hook
+    stdout written in cp1250 is read back by the CLI as UTF-8 garbage.
+    Human-facing commands stay untouched (the console handles those)."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 @cli.command()
 def serve() -> None:
     """Run the MCP server on stdio (registered in .mcp.json by `memguard init`)."""
     from memguard.mcp import serve as mcp_serve  # noqa: PLC0415
 
+    _force_utf8_stdio()
     mcp_serve()
 
 
@@ -513,6 +526,7 @@ def serve() -> None:
               help="Calling CLI (e.g. 'kimi') — adjusts hook behavior.")
 def hook(event: str, client: str | None) -> None:
     """Hook dispatcher (called by the AI CLI, reads the payload from stdin)."""
+    _force_utf8_stdio()
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw) if raw.strip() else {}

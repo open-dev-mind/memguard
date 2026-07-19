@@ -239,3 +239,37 @@ def test_memory_add_noop_reports_existing_id(root, conn, monkeypatch):
     text = resp["content"][0]["text"]
     assert "Not saved" in text and "#1" in text and "supersedes=1" in text
     assert conn.execute("SELECT COUNT(*) AS n FROM memories").fetchone()["n"] == 1
+
+
+def test_serve_roundtrips_utf8_despite_legacy_locale_stdio(tmp_path):
+    """Windows decodes stdio in the console codepage (cp1250 on Polish
+    systems) unless serve forces UTF-8 — Polish payloads were stored mangled
+    ("testów" -> "testĂłw"). PYTHONIOENCODING simulates that locale on any OS."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    (tmp_path / ".memguard").mkdir()
+    env = {**os.environ, "PYTHONIOENCODING": "cp1250",
+           "MEMGUARD_HOME": str(tmp_path / "mg-home")}
+    env.pop("NVIDIA_API_KEY", None)  # provider must resolve to none — no network
+    content = "decyzja: obsługujemy wyłącznie żółte encje (ąćęłńóśźż)"
+    msgs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "memory_add", "arguments": {"content": content}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+         "params": {"name": "memory_get", "arguments": {"id": 1}}},
+    ]
+    payload = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in msgs)
+    proc = subprocess.run([sys.executable, "-m", "memguard", "serve"],
+                          input=payload.encode("utf-8"), capture_output=True,
+                          cwd=tmp_path, env=env, timeout=60)
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    replies = [json.loads(ln) for ln in proc.stdout.decode("utf-8").splitlines()
+               if ln.strip()]
+    saved = next(r for r in replies if r.get("id") == 2)
+    assert "Saved memory #1" in saved["result"]["content"][0]["text"]
+    got = next(r for r in replies if r.get("id") == 3)
+    assert content in got["result"]["content"][0]["text"]
