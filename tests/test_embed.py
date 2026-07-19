@@ -40,10 +40,11 @@ def test_nvidia_request_shape(monkeypatch):
     """The NIM 400 lesson: input_type + encoding_format must always be sent."""
     seen = {}
 
-    def fake_post(url, payload, headers):
+    def fake_post(url, payload, headers, timeout=30):
         seen["url"] = url
         seen["payload"] = payload
         seen["headers"] = headers
+        seen["timeout"] = timeout
         return {"data": [{"embedding": [0.1, 0.2]}, {"embedding": [0.3, 0.4]}]}
 
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
@@ -53,6 +54,7 @@ def test_nvidia_request_shape(monkeypatch):
     assert seen["payload"]["input_type"] == "passage"
     assert seen["payload"]["encoding_format"] == "float"
     assert seen["headers"]["Authorization"] == "Bearer nvapi-x"
+    assert seen["timeout"] == 30  # default stays long outside the recall path
 
 
 def test_bad_response_raises(monkeypatch):

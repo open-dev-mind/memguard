@@ -17,7 +17,9 @@ Rule types:
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -26,6 +28,7 @@ from typing import Optional
 
 import yaml
 
+from memguard.config import CONFIG_NAME
 from memguard.db import DIR_NAME
 
 RULES_NAME = "rules.yaml"
@@ -169,8 +172,27 @@ def _protect_tests_reason(rule: Rule, tool: str, tin: dict, fp: str, cwd: str) -
     return None
 
 
+def _self_protection_reason(fp: str, root: Path) -> Optional[str]:
+    """Built-in guard (code, not YAML — a YAML rule can't protect itself):
+    rules.yaml/config.yaml are human-controlled; the agent may not edit them,
+    or it could disable the whole rule layer and then do anything.
+    Case-normalized so casing tricks don't slip past on Windows."""
+    try:
+        target = os.path.normcase(str(Path(fp).resolve()))
+        base = os.path.normcase(str((root / DIR_NAME).resolve()))
+    except OSError:
+        return None
+    for name in (RULES_NAME, CONFIG_NAME):
+        if target == os.path.join(base, name):
+            return (f"rule 'memguard-self-protection': {DIR_NAME}/{name} is human-controlled "
+                    f"- ask the user to change it (or set rules.allow_self_edit: true "
+                    f"in {DIR_NAME}/{CONFIG_NAME})")
+    return None
+
+
 def check_pre_tool_use(rules: list[Rule], payload: dict,
-                       root: Optional[Path] = None) -> Optional[str]:
+                       root: Optional[Path] = None, *,
+                       allow_self_edit: bool = False) -> Optional[str]:
     """Deny reason for this tool call, or None to allow."""
     tool = payload.get("tool_name") or ""
     tin = payload.get("tool_input") or {}
@@ -181,6 +203,10 @@ def check_pre_tool_use(rules: list[Rule], payload: dict,
     if tool in EDIT_TOOLS:
         fp = tin.get("file_path") or tin.get("notebook_path") or ""
         if fp:
+            if root is not None and not allow_self_edit:
+                reason = _self_protection_reason(fp, root)
+                if reason:
+                    return reason
             for r in active:
                 if r.type == "block_paths":
                     hit = _path_matches(fp, r.data.get("paths") or [], cwd)
@@ -212,6 +238,14 @@ def check_pre_tool_use(rules: list[Rule], payload: dict,
     return None
 
 
+def _quote_for_shell(path: str) -> str:
+    """Quote a path substituted into a shell=True command: an unquoted `&`
+    (legal in Windows filenames) or space breaks out of the command line."""
+    if os.name == "nt":
+        return subprocess.list2cmdline([path])
+    return shlex.quote(path)
+
+
 def run_post_tool_use(rules: list[Rule], payload: dict) -> list[str]:
     """Run after-edit commands (formatters). Returns notes; never blocks."""
     tool = payload.get("tool_name") or ""
@@ -231,7 +265,7 @@ def run_post_tool_use(rules: list[Rule], payload: dict) -> list[str]:
         glob = r.data.get("glob") or "*"
         if not (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(name, glob)):
             continue
-        cmd = str(r.data.get("command", "")).replace("{file}", str(fp))
+        cmd = str(r.data.get("command", "")).replace("{file}", _quote_for_shell(str(fp)))
         exe = (cmd.split() or [""])[0]
         if not exe or not shutil.which(exe):
             notes.append(f"rule '{r.id}': skipped ('{exe}' not found)")

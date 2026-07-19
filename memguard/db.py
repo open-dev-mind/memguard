@@ -117,6 +117,14 @@ CREATE TABLE IF NOT EXISTS rule_events (
     kind         TEXT NOT NULL,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Kimi Code's SessionStart hook cannot inject text, so the session-start
+-- content rides the FIRST UserPromptSubmit of a session instead; this table
+-- marks the sessions already greeted so it fires exactly once per session.
+CREATE TABLE IF NOT EXISTS greeted_sessions (
+    session_id   TEXT PRIMARY KEY,
+    ts           REAL NOT NULL
+);
 """
 
 

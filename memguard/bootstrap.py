@@ -1,24 +1,28 @@
 """`memguard init` — wire MemGuard into a project, non-destructively.
 
 Creates `.memguard/` (db + config + rules), registers the MCP server in
-`.mcp.json` (Claude), `.gemini/settings.json` (Gemini CLI), Antigravity's
-global `~/.gemini/*/mcp_config.json` variants and Cline's global settings
-(when those tools are installed), registers hooks in `.claude/settings.json`,
-adds a marked block to CLAUDE.md, GEMINI.md and `.clinerules`, and extends
-.gitignore. Every merge is idempotent and never overwrites user content —
-run it as often as you like.
+`.mcp.json` (Claude), `.gemini/settings.json` (Gemini CLI), `.kimi-code/mcp.json`
+(Kimi Code), Antigravity's global `~/.gemini/*/mcp_config.json` variants and
+Cline's global settings (when those tools are installed), registers hooks in
+`.claude/settings.json` and Kimi's user-level `~/.kimi-code/config.toml`,
+adds a marked block to CLAUDE.md, GEMINI.md, AGENTS.md and `.clinerules`, and
+extends .gitignore. Every merge is idempotent and never overwrites user
+content — run it as often as you like.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import shlex
+import shutil
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from memguard import db
 from memguard.config import CONFIG_NAME
-from memguard.rules import RULES_NAME
+from memguard.rules import EDIT_TOOLS, RULES_NAME, SHELL_TOOLS
 
 MG_START = "<!-- MEMGUARD:START -->"
 MG_END = "<!-- MEMGUARD:END -->"
@@ -52,6 +56,8 @@ nudge:                  # one-line /clear reminder once the transcript grows lar
   transcript_mb: 5.0
 precompact:             # snapshot work state into the handoff before compaction
   enabled: true
+rules:                  # the rules layer protects itself from the agent
+  allow_self_edit: false  # true = agent may edit rules.yaml/config.yaml (not recommended)
 context:
   default_budget: 1500
 delegate:               # cheap-model code drafting via the code_delegate tool
@@ -78,8 +84,14 @@ rules:
   - id: no-dangerous-commands
     type: block_commands
     patterns:
-      - "git push[^|;&]*--force(?!-with-lease)"
-      - "rm\\\\s+-rf\\\\s+[/~]"
+      - "git push[^|;&]*(--force(?!-with-lease)|\\\\s-[a-zA-Z]*f[a-zA-Z]*\\\\b)"
+      - "rm\\\\s+-[rRfF]+\\\\s+[/~]"
+      - "rm\\\\s+-\\\\w*r\\\\w*\\\\s+[^|;&]*-\\\\w*f\\\\w*\\\\s+[/~]"
+      - "rm\\\\s+-\\\\w*f\\\\w*\\\\s+[^|;&]*-\\\\w*r\\\\w*\\\\s+[/~]"
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*[A-Za-z]:\\\\(?=\\s|$|["''])'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*~(?=[/\\s\\\\'']|$)'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*%USERPROFILE%'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*(\\$env:USERPROFILE|\\$HOME)'
 
   - id: no-commits-on-main       # enable in repos with a PR flow
     type: protect_branch
@@ -178,6 +190,26 @@ Persistent project memory via the `memguard` MCP server (`memory_search`,
   enforcement.
 {MG_END}"""
 
+# AGENTS.md is the standard instructions file read by Kimi Code, Codex, Cursor
+# and others — the block is written for a generic MCP client: tool names are
+# the usual `mcp__memguard__*`, hooks may or may not be registered.
+AGENTS_MD_BLOCK = f"""{MG_START}
+## MemGuard (memory + rules)
+Persistent project memory via the `memguard` MCP server (`memory_search`,
+`memory_add`, `memory_context`):
+{_MEMORY_USAGE_LINES}
+{_WORKLOG_LINES}
+{_DELEGATE_LINES}
+- The server resolves the project from its working directory; if it runs with
+  a cwd outside this project (registered globally), pass `project_dir` (this
+  project's absolute root path) with every memguard tool call.
+- Hard rules live in `.memguard/rules.yaml`. Where the memguard hooks are
+  registered they are enforced outside the model — a blocked tool call means:
+  adjust the approach, do not retry the same call. Without hooks, read
+  `rules.yaml` at session start and treat every enabled rule as a hard
+  constraint yourself.
+{MG_END}"""
+
 # Optional working-style blocks (`memguard init --style <name>`). Injected into
 # CLAUDE.md, GEMINI.md and AGENTS.md so every agent reading any of the three
 # gets the same behavioral contract. Environment-neutral on purpose: personal
@@ -258,10 +290,23 @@ your context is disposable; only your final report returns to the caller.
 - Keep the report under ~300 words unless the caller asked for more.
 """
 
-_HOOK_CMD = "python -m memguard hook "
+def _shell_quoted_exe() -> str:
+    """sys.executable quoted for a shell hook command line: bare `python` only
+    works when the CLI's PATH matches the interpreter memguard was installed
+    into, and an unquoted `C:\\Program Files\\...` path breaks outright."""
+    if os.name == "nt":
+        return f'"{sys.executable}"'
+    return shlex.quote(sys.executable)
+
+
+_HOOK_CMD = f"{_shell_quoted_exe()} -m memguard hook "
+
+# Stable substring every memguard hook command contains (any interpreter,
+# quoted or not) — used to detect our registrations without duplicating them.
+HOOK_MARKER = "-m memguard hook "
 
 HOOK_DEFS: dict[str, dict] = {
-    "PreToolUse": {"matcher": "*",
+    "PreToolUse": {"matcher": "|".join(sorted(EDIT_TOOLS | SHELL_TOOLS)),
                    "hooks": [{"type": "command", "command": _HOOK_CMD + "pre-tool-use"}]},
     "PostToolUse": {"matcher": "Edit|Write|MultiEdit|NotebookEdit",
                     "hooks": [{"type": "command", "command": _HOOK_CMD + "post-tool-use"}]},
@@ -271,6 +316,23 @@ HOOK_DEFS: dict[str, dict] = {
                                     "command": _HOOK_CMD + "user-prompt-submit"}]},
     "PreCompact": {"hooks": [{"type": "command", "command": _HOOK_CMD + "pre-compact"}]},
 }
+
+# Kimi Code: hooks live ONLY in the user-level config.toml as [[hooks]]
+# array-of-tables entries. The schema is strict — event / matcher / command /
+# timeout are the only allowed fields, any extra key breaks config loading.
+# SessionStart is deliberately absent: in Kimi it is observation-only (stdout
+# never reaches the context), so the session-start content rides the first
+# UserPromptSubmit of each session via --client=kimi instead.
+KIMI_HOOK_DEFS: list[dict] = [
+    {"event": "UserPromptSubmit",
+     "command": _HOOK_CMD + "user-prompt-submit --client=kimi", "timeout": 10},
+    {"event": "PreToolUse", "matcher": HOOK_DEFS["PreToolUse"]["matcher"],
+     "command": _HOOK_CMD + "pre-tool-use", "timeout": 10},
+    {"event": "PostToolUse", "matcher": HOOK_DEFS["PostToolUse"]["matcher"],
+     "command": _HOOK_CMD + "post-tool-use", "timeout": 30},
+    {"event": "Stop", "command": _HOOK_CMD + "stop", "timeout": 300},
+    {"event": "PreCompact", "command": _HOOK_CMD + "pre-compact", "timeout": 60},
+]
 
 GITIGNORE_LINES = [".memguard/memory.db", ".memguard/memory.db-wal", ".memguard/memory.db-shm"]
 
@@ -304,7 +366,7 @@ def _merge_mcp_json(target: Path, echo: Callable[[str], None]) -> None:
     if "memguard" in servers:
         echo("  keep   .mcp.json (memguard already registered)")
         return
-    servers["memguard"] = {"command": "python", "args": ["-m", "memguard", "serve"]}
+    servers["memguard"] = {"command": sys.executable, "args": ["-m", "memguard", "serve"]}
     _dump_json(path, data)
     echo("  merge  .mcp.json (+ memguard MCP server)")
 
@@ -317,7 +379,7 @@ def _merge_claude_settings(target: Path, echo: Callable[[str], None]) -> None:
     for event, definition in HOOK_DEFS.items():
         entries = hooks.setdefault(event, [])
         present = any(
-            _HOOK_CMD in (h.get("command") or "")
+            HOOK_MARKER in (h.get("command") or "")
             for entry in entries for h in (entry.get("hooks") or [])
         )
         if not present:
@@ -338,7 +400,7 @@ def _merge_gemini_settings(target: Path, echo: Callable[[str], None]) -> None:
     if "memguard" in servers:
         echo("  keep   .gemini/settings.json (memguard already registered)")
         return
-    servers["memguard"] = {"command": "python", "args": ["-m", "memguard", "serve"]}
+    servers["memguard"] = {"command": sys.executable, "args": ["-m", "memguard", "serve"]}
     _dump_json(path, data)
     echo("  merge  .gemini/settings.json (+ memguard MCP server)")
 
@@ -376,7 +438,7 @@ def _merge_cline_settings(home: Path, echo: Callable[[str], None]) -> None:
             echo(f"  keep   {path} (memguard already registered)")
             continue
         servers["memguard"] = {
-            "command": "python", "args": ["-m", "memguard", "serve"],
+            "command": sys.executable, "args": ["-m", "memguard", "serve"],
             "disabled": False,
             "autoApprove": ["memory_search", "memory_context"],
         }
@@ -404,9 +466,75 @@ def _merge_antigravity_settings(home: Path, echo: Callable[[str], None]) -> None
         if "memguard" in servers:
             echo(f"  keep   {path} (memguard already registered)")
             continue
-        servers["memguard"] = {"command": "python", "args": ["-m", "memguard", "serve"]}
+        servers["memguard"] = {"command": sys.executable,
+                               "args": ["-m", "memguard", "serve"]}
         _dump_json(path, data)
         echo(f"  merge  {path} (+ memguard MCP server)")
+
+
+def _merge_kimi_mcp_json(target: Path, echo: Callable[[str], None]) -> None:
+    """Kimi Code reads project-level MCP servers from `.kimi-code/mcp.json`
+    (same `mcpServers` shape as Claude's `.mcp.json`)."""
+    path = target / ".kimi-code" / "mcp.json"
+    data = _load_json(path)
+    servers = data.setdefault("mcpServers", {})
+    if "memguard" in servers:
+        echo("  keep   .kimi-code/mcp.json (memguard already registered)")
+        return
+    servers["memguard"] = {"command": sys.executable, "args": ["-m", "memguard", "serve"]}
+    _dump_json(path, data)
+    echo("  merge  .kimi-code/mcp.json (+ memguard MCP server)")
+
+
+def _kimi_home(home: Path) -> Path:
+    """Kimi Code's config dir: `$KIMI_CODE_HOME` when set, else `~/.kimi-code`."""
+    env = os.environ.get("KIMI_CODE_HOME")
+    return Path(env).expanduser() if env else home / ".kimi-code"
+
+
+def _kimi_config_path(home: Path) -> Optional[Path]:
+    """Kimi's user-level config.toml when Kimi Code is installed (its config
+    dir exists or `kimi` is on PATH), else None. Hooks are user-level only."""
+    base = _kimi_home(home)
+    if base.is_dir() or shutil.which("kimi"):
+        return base / "config.toml"
+    return None
+
+
+def _toml_basic(value: str) -> str:
+    """TOML basic string — backslashes and quotes must be escaped (Windows
+    paths and the quoted interpreter in hook commands carry both)."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _kimi_hooks_toml() -> str:
+    out: list[str] = []
+    for d in KIMI_HOOK_DEFS:
+        out.append("[[hooks]]")
+        out.append(f"event = {_toml_basic(d['event'])}")
+        if d.get("matcher"):
+            out.append(f"matcher = {_toml_basic(d['matcher'])}")
+        out.append(f"command = {_toml_basic(d['command'])}")
+        out.append(f"timeout = {d['timeout']}")
+        out.append("")
+    return "\n".join(out)
+
+
+def _merge_kimi_hooks(home: Path, echo: Callable[[str], None]) -> None:
+    """Append memguard's `[[hooks]]` entries to Kimi's config.toml. Appending
+    at EOF is valid TOML and preserves every existing user setting."""
+    path = _kimi_config_path(home)
+    if path is None:
+        echo("  skip   Kimi hooks (Kimi Code not detected)")
+        return
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    if HOOK_MARKER in existing:
+        echo(f"  keep   {path} (hooks already registered)")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sep = "" if not existing or existing.endswith("\n") else "\n"
+    path.write_text(existing + sep + _kimi_hooks_toml(), encoding="utf-8")
+    echo(f"  merge  {path} (+{len(KIMI_HOOK_DEFS)} hook events)")
 
 
 def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:
@@ -472,12 +600,15 @@ def init_project(target: Path, echo: Callable[[str], None],
     _merge_mcp_json(target, echo)
     _merge_claude_settings(target, echo)
     _merge_gemini_settings(target, echo)
+    _merge_kimi_mcp_json(target, echo)
     _merge_cline_settings(home or Path.home(), echo)
     _merge_antigravity_settings(home or Path.home(), echo)
+    _merge_kimi_hooks(home or Path.home(), echo)
     _merge_gitignore(target, echo)
     _inject_md_block(target / "CLAUDE.md", CLAUDE_MD_BLOCK, echo)
     _inject_md_block(target / "GEMINI.md", GEMINI_MD_BLOCK, echo)
     _inject_cline_rules(target, echo)
+    _inject_md_block(target / "AGENTS.md", AGENTS_MD_BLOCK, echo)
     agents_dir = target / ".claude" / "agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
     _write_if_missing(agents_dir / "research.md", RESEARCH_AGENT_MD, echo)

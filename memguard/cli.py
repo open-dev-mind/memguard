@@ -48,6 +48,25 @@ def init(target: str, style: str | None) -> None:
     init_project(Path(target), click.echo, style=style)
 
 
+def _project_root() -> Path:
+    """Project root for project-scope commands — or a readable error.
+
+    Never fall back to `<cwd>/.memguard/`: silently creating a store wherever
+    the user happens to run the command is worse than refusing (the MCP server
+    already refuses the same way).
+    """
+    root = db.find_root()
+    if root is None:
+        raise click.ClickException(
+            f"no {db.DIR_NAME}/ found walking up from {Path.cwd()} - run `memguard init` "
+            "in the project root (commands with --scope=user work without a project)")
+    return root
+
+
+def _project_conn():
+    return db.connect(_project_root() / db.DIR_NAME / db.DB_NAME)
+
+
 _STATUS_TAG = {"ok": "[ OK ]", "warn": "[WARN]", "fail": "[FAIL]", "skip": "[skip]"}
 
 
@@ -112,10 +131,8 @@ def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, 
         content = Path(from_file).read_text(encoding="utf-8")
     if not content or not content.strip():
         raise click.ClickException("provide CONTENT or --from-file")
-    try:
-        conn = scopes.write_conn(db.find_root(), scope)
-    except FileNotFoundError as exc:
-        raise click.ClickException(str(exc)) from exc
+    root = _project_root() if scope == "project" else db.find_root()
+    conn = scopes.write_conn(root, scope)
     near: list[tuple] = []
     noop: list[tuple] = []
     rowid, embedded = mem.add_memory(
@@ -195,7 +212,7 @@ def supersede(new_id, old_id, scope) -> None:
         if conn is None:
             raise click.ClickException("no user store yet (~/.memguard)")
     else:
-        conn = db.connect()
+        conn = _project_conn()
     mem.mark_supersedes(conn, new_id, old_id)
     click.echo(f"#{new_id} now supersedes #{old_id}"
                + (" [user]" if scope == "user" else ""))
@@ -213,7 +230,8 @@ def search(query, mode, limit, mtype, project, scope) -> None:
     """Search memory (project + your ~/.memguard by default)."""
     from memguard import scopes  # noqa: PLC0415
 
-    rows = scopes.search(db.find_root(), query, mode=mode, limit=limit, mtype=mtype,
+    root = db.find_root() if scope == "user" else _project_root()
+    rows = scopes.search(root, query, mode=mode, limit=limit, mtype=mtype,
                          project=project, cfg=load_config(), scope=scope)
     if not rows:
         click.echo("(no hits)")
@@ -235,7 +253,7 @@ def show(mid, scope) -> None:
         if conn is None:
             raise click.ClickException("no user store yet (~/.memguard)")
     else:
-        conn = db.connect()
+        conn = _project_conn()
     row = mem.get_memory(conn, mid)
     if row is None:
         raise click.ClickException(f"no memory #{mid} in the {scope} store")
@@ -274,7 +292,7 @@ def context(budget, query, project, scope) -> None:
 @cli.command()
 def stats() -> None:
     """Memory statistics."""
-    conn = db.connect()
+    conn = _project_conn()
     st = mem.stats(conn)
     click.echo(f"total: {st['total']}  embedded: {st['embedded']}")
     for t, n in st["by_type"].items():
@@ -335,10 +353,8 @@ def roi(max_files, rescan) -> None:
     """Mine Claude Code transcripts: which injected memories were actually used."""
     from memguard import roi as roi_mod  # noqa: PLC0415
 
-    root = db.find_root()
-    if root is None:
-        raise click.ClickException("no .memguard here (run `memguard init`)")
-    conn = db.connect()
+    root = _project_root()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     if rescan:
         conn.execute("DELETE FROM roi_scans")
         conn.execute("DELETE FROM recall_roi")
@@ -356,10 +372,8 @@ def report() -> None:
     """Usage report: what is stored, what gets recalled, which rules fire."""
     from memguard import report as report_mod  # noqa: PLC0415
 
-    root = db.find_root()
-    if root is None:
-        raise click.ClickException("no .memguard here (run `memguard init`)")
-    conn = db.connect()
+    root = _project_root()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     user_conn = db.connect(db.user_db_path()) if db.user_db_path().exists() else None
     click.echo(report_mod.build_report(conn, root, user_conn=user_conn))
 
@@ -372,11 +386,12 @@ def reembed(do_all) -> None:
     """Compute embeddings for memories stored without them."""
     from memguard.embed import EmbedError, resolve_provider  # noqa: PLC0415
 
+    root = _project_root()
     cfg = load_config()
     if resolve_provider(cfg) == "none":
         raise click.ClickException(
             "no embedding provider (set NVIDIA_API_KEY or embedding.provider)")
-    conn = db.connect()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     try:
         updated, total = mem.reembed(conn, cfg=cfg, only_missing=not do_all)
     except EmbedError as exc:
@@ -396,7 +411,7 @@ def gc(older, do_delete) -> None:
     if not m:
         raise click.BadParameter(f"invalid age '{older}' (use e.g. 90d, 2w, 6m)")
     days = int(m.group(1)) * {"d": 1, "w": 7, "m": 30}[m.group(2).lower()]
-    conn = db.connect()
+    conn = _project_conn()
     rows = mem.gc_candidates(conn, days)
     if not rows:
         click.echo("nothing to prune")
@@ -422,7 +437,7 @@ def gc(older, do_delete) -> None:
 @click.option("--project", default=None)
 def handoff(goal, progress, next_step, do_clear, project) -> None:
     """Show or update the single work-handoff (survives /clear, seen next session)."""
-    conn = db.connect()
+    conn = _project_conn()
     if do_clear:
         click.echo("handoff cleared" if worklog.clear_handoff(conn, project=project)
                    else "(no handoff to clear)")
@@ -450,7 +465,7 @@ def questions(ctx, show_all, project) -> None:
     """Open questions that must be resolved, not silently dropped."""
     if ctx.invoked_subcommand is not None:
         return
-    conn = db.connect()
+    conn = _project_conn()
     rows = worklog.list_questions(conn, project=project,
                                   status=None if show_all else "open")
     if not rows:
@@ -466,7 +481,7 @@ def questions(ctx, show_all, project) -> None:
 @click.option("--project", default=None)
 def questions_add(text, project) -> None:
     """Open a new question."""
-    conn = db.connect()
+    conn = _project_conn()
     qid = worklog.add_question(conn, text, project=project)
     click.echo(f"opened question #{qid}")
 
@@ -475,7 +490,7 @@ def questions_add(text, project) -> None:
 @click.argument("qid", type=int)
 def questions_close(qid) -> None:
     """Close question #QID once it is resolved."""
-    conn = db.connect()
+    conn = _project_conn()
     click.echo(f"closed #{qid}" if worklog.close_question(conn, qid)
                else f"no open question #{qid}")
 
@@ -494,14 +509,16 @@ def serve() -> None:
 
 @cli.command(hidden=True)
 @click.argument("event", type=click.Choice(list(EVENTS)))
-def hook(event: str) -> None:
+@click.option("--client", default=None,
+              help="Calling CLI (e.g. 'kimi') — adjusts hook behavior.")
+def hook(event: str, client: str | None) -> None:
     """Hook dispatcher (called by the AI CLI, reads the payload from stdin)."""
     raw = sys.stdin.read()
     try:
         payload = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    code, out, err = handle_hook(event, payload)
+    code, out, err = handle_hook(event, payload, client=client)
     if out:
         click.echo(out)
     if err:

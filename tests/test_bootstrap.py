@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 from memguard import bootstrap
 from memguard.db import DIR_NAME
@@ -24,9 +25,11 @@ def test_init_creates_everything(tmp_path):
     assert (tmp_path / ".mcp.json").exists()
     assert (tmp_path / ".claude" / "settings.json").exists()
     assert (tmp_path / ".gemini" / "settings.json").exists()
+    assert (tmp_path / ".kimi-code" / "mcp.json").exists()
     assert (tmp_path / "CLAUDE.md").exists()
     assert (tmp_path / "GEMINI.md").exists()
     assert (tmp_path / ".clinerules").exists()
+    assert (tmp_path / "AGENTS.md").exists()
 
 
 def test_init_is_idempotent(tmp_path):
@@ -34,8 +37,10 @@ def test_init_is_idempotent(tmp_path):
     first = {p: p.read_text(encoding="utf-8")
              for p in [tmp_path / ".mcp.json", tmp_path / ".claude" / "settings.json",
                        tmp_path / ".gemini" / "settings.json",
+                       tmp_path / ".kimi-code" / "mcp.json",
                        tmp_path / "CLAUDE.md", tmp_path / "GEMINI.md",
-                       tmp_path / ".clinerules", tmp_path / ".gitignore"]}
+                       tmp_path / "AGENTS.md", tmp_path / ".clinerules",
+                       tmp_path / ".gitignore"]}
     _init(tmp_path)
     for p, before in first.items():
         assert p.read_text(encoding="utf-8") == before
@@ -194,9 +199,11 @@ def test_style_is_idempotent_and_updates_only_its_block(tmp_path):
         assert (tmp_path / n).read_text(encoding="utf-8") == text
 
 
-def test_no_style_means_no_agents_md(tmp_path):
+def test_no_style_means_no_style_block_in_agents_md(tmp_path):
     _init(tmp_path)
-    assert not (tmp_path / "AGENTS.md").exists()
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert bootstrap.MG_START in text            # memory block always lands
+    assert bootstrap.MG_STYLE_START not in text  # style block only via --style
 
 
 def test_unknown_style_raises(tmp_path):
@@ -274,3 +281,135 @@ def test_default_config_yaml_carries_delegate_section(tmp_path):
                          .read_text(encoding="utf-8"))
     assert cfg["delegate"]["provider"] == "auto"
     assert cfg["delegate"]["model"].endswith(":free")
+
+
+# --- registrations use the current interpreter, not bare `python` ---
+
+def test_hook_commands_use_current_interpreter(tmp_path):
+    _init(tmp_path)
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    cmd = data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert sys.executable in cmd and "memguard hook pre-tool-use" in cmd
+
+
+def test_mcp_registration_uses_current_interpreter(tmp_path):
+    _init(tmp_path)
+    data = json.loads((tmp_path / ".mcp.json").read_text(encoding="utf-8"))
+    assert data["mcpServers"]["memguard"]["command"] == sys.executable
+    assert data["mcpServers"]["memguard"]["args"] == ["-m", "memguard", "serve"]
+
+
+def test_settings_merge_recognizes_legacy_bare_python_hooks(tmp_path):
+    """Hooks registered by an older memguard (bare `python`) must not be
+    duplicated on re-init — the marker matches any interpreter spelling."""
+    existing = {"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": "python -m memguard hook pre-tool-use"}]}]}}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(json.dumps(existing),
+                                                        encoding="utf-8")
+    _init(tmp_path)
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    cmds = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
+    assert cmds == ["python -m memguard hook pre-tool-use"]
+
+
+def test_pretooluse_matcher_covers_exactly_the_handled_tools():
+    matcher = bootstrap.HOOK_DEFS["PreToolUse"]["matcher"]
+    assert matcher != "*"
+    assert set(matcher.split("|")) == {"Edit", "Write", "MultiEdit", "NotebookEdit",
+                                       "Bash", "PowerShell"}
+
+
+# --- Kimi Code: project MCP + user-level hooks -------------------------------
+
+def test_kimi_mcp_json_merge_preserves_other_servers(tmp_path):
+    (tmp_path / ".kimi-code").mkdir()
+    (tmp_path / ".kimi-code" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "x"}}}), encoding="utf-8")
+    _init(tmp_path)
+    path = tmp_path / ".kimi-code" / "mcp.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert set(data["mcpServers"]) == {"other", "memguard"}
+    entry = data["mcpServers"]["memguard"]
+    assert entry["command"] == sys.executable
+    assert entry["args"] == ["-m", "memguard", "serve"]
+
+
+def _kimi_hook_tables(text):
+    """Parse the appended [[hooks]] entries back; None on 3.10 (no tomllib)."""
+    if sys.version_info >= (3, 11):
+        import tomllib
+        return tomllib.loads(text).get("hooks", [])
+    return None
+
+
+def test_kimi_hooks_appended_when_detected(tmp_path):
+    home = tmp_path / "home"
+    (home / ".kimi-code").mkdir(parents=True)
+    _init(tmp_path)
+    text = (home / ".kimi-code" / "config.toml").read_text(encoding="utf-8")
+    assert text.count("[[hooks]]") == len(bootstrap.KIMI_HOOK_DEFS) == 5
+    assert "SessionStart" not in text  # observation-only in Kimi — not registered
+    assert "--client=kimi" in text
+    tables = _kimi_hook_tables(text)
+    if tables is not None:  # tomllib (3.11+): validate the strict schema for real
+        assert [t["event"] for t in tables] == [
+            "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact"]
+        for t in tables:
+            assert set(t) <= {"event", "matcher", "command", "timeout"}
+            assert bootstrap.HOOK_MARKER in t["command"]
+            assert isinstance(t["timeout"], int) and 1 <= t["timeout"] <= 600
+        assert tables[0]["command"].endswith("user-prompt-submit --client=kimi")
+        assert tables[3]["timeout"] == 300  # Stop: require_before_stop runs suites
+        assert "matcher" not in tables[0] and "matcher" in tables[1]
+
+
+def test_kimi_hooks_preserve_existing_config_and_stay_idempotent(tmp_path):
+    home = tmp_path / "home"
+    cfg = home / ".kimi-code" / "config.toml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('theme = "dark"\n', encoding="utf-8")
+    _init(tmp_path)
+    text = cfg.read_text(encoding="utf-8")
+    assert 'theme = "dark"' in text and text.count("[[hooks]]") == 5
+    _init(tmp_path)
+    assert cfg.read_text(encoding="utf-8") == text  # second run changes nothing
+
+
+def test_kimi_hooks_skipped_when_not_detected(tmp_path, monkeypatch):
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda _x: None)
+    msgs = _init(tmp_path)
+    assert not (tmp_path / "home" / ".kimi-code").exists()
+    assert any("skip" in m and "Kimi" in m for m in msgs)
+
+
+def test_kimi_hooks_detected_via_path_even_without_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(bootstrap.shutil, "which",
+                        lambda name: "/usr/bin/kimi" if name == "kimi" else None)
+    _init(tmp_path)
+    assert (tmp_path / "home" / ".kimi-code" / "config.toml").exists()
+
+
+def test_kimi_code_home_env_overrides_default_dir(tmp_path, monkeypatch):
+    kimi_home = tmp_path / "custom-kimi"
+    kimi_home.mkdir()
+    monkeypatch.setenv("KIMI_CODE_HOME", str(kimi_home))
+    _init(tmp_path)
+    assert (kimi_home / "config.toml").exists()
+    assert not (tmp_path / "home" / ".kimi-code").exists()
+
+
+def test_agents_md_block_written_and_updates_between_markers(tmp_path):
+    _init(tmp_path)
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert bootstrap.MG_START in text
+    assert "project_dir" in text  # fallback hint for global registrations
+    assert "rules.yaml" in text   # hard-rules note
+    assert "code_delegate" in text
+
+
+def test_agents_md_block_preserves_surrounding_content(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("# My agents\n\nkeep me\n", encoding="utf-8")
+    _init(tmp_path)
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "keep me" in text and bootstrap.MG_START in text

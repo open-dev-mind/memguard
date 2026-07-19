@@ -122,3 +122,9 @@ def test_stop_hook_allows_when_disabled(root, tmp_path):
                  + json.dumps(_assistant("Saved it to memory.")), encoding="utf-8")
     code, _out, _err = handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
     assert code == 0
+
+
+def test_no_transcript_path_is_quiet():
+    """Kimi payloads carry no transcript_path — verify must no-op, not crash."""
+    assert verify.verify_claims({}, _ON) is None
+    assert verify.verify_claims({"stop_hook_active": False}, _ON) is None

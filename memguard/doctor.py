@@ -1,7 +1,7 @@
 """`memguard doctor` - one command that surfaces the silent failures.
 
 Every integration point MemGuard has (config, .env/API key, embedding coverage,
-MCP registrations across four tools, Claude hooks, the DB, rules.yaml) can be
+MCP registrations across five tools, Claude/Kimi hooks, the DB, rules.yaml) can be
 misconfigured in a way that *looks* fine: the agent just quietly runs without
 memory, or embeds against a dead model, or a CLI confabulates having memory it
 never registered. `doctor` probes each one and prints OK/WARN/FAIL so the
@@ -17,6 +17,7 @@ from __future__ import annotations
 import glob as _glob
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -126,13 +127,39 @@ def _check_global_mcp(name: str, paths: list[Path]) -> Check:
     return Check(name, OK, f"registered in {len(paths)} config(s)")
 
 
+def _check_kimi_mcp(root: Path) -> Check:
+    """Project-level `.kimi-code/mcp.json` — WARN (not FAIL) when absent:
+    Kimi's MCP also works via a user-level registration, and this file only
+    exists for projects that opted into the project-level one."""
+    rel = ".kimi-code/mcp.json"
+    path = root / rel
+    if _server_registered(path):
+        return Check("kimi mcp", OK, f"{rel} registers memguard")
+    return Check("kimi mcp", WARN, f"{rel} does not register memguard", fixable=True)
+
+
+def _check_kimi_hooks(home: Path) -> Check:
+    """Kimi's hooks are user-level only, so the check matters only when Kimi
+    is installed — same detection as bootstrap's merge."""
+    path = bootstrap._kimi_config_path(home)
+    if path is None:
+        return Check("kimi hooks", SKIP, "Kimi Code not detected on this machine")
+    try:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+    except OSError:
+        text = ""
+    if bootstrap.HOOK_MARKER in text:
+        return Check("kimi hooks", OK, f"hooks registered in {path}")
+    return Check("kimi hooks", WARN, f"{path} has no memguard hooks", fixable=True)
+
+
 def _check_hooks(root: Path) -> Check:
     path = root / ".claude" / "settings.json"
     data = bootstrap._load_json(path)
     hooks = data.get("hooks") or {}
     present = {
         event for event, entries in hooks.items()
-        if any(bootstrap._HOOK_CMD in (h.get("command") or "")
+        if any(bootstrap.HOOK_MARKER in (h.get("command") or "")
                for entry in entries for h in (entry.get("hooks") or []))
     }
     missing = [e for e in bootstrap.HOOK_DEFS if e not in present]
@@ -147,12 +174,47 @@ def _check_hooks(root: Path) -> Check:
     return Check("claude hooks", OK, f"all {len(bootstrap.HOOK_DEFS)} events registered")
 
 
+def _registered_hook_exe(root: Path) -> Optional[str]:
+    """Interpreter the registered hook command actually launches, quotes stripped."""
+    data = bootstrap._load_json(root / ".claude" / "settings.json")
+    for entries in (data.get("hooks") or {}).values():
+        for entry in entries:
+            for h in (entry.get("hooks") or []):
+                cmd = h.get("command") or ""
+                if bootstrap.HOOK_MARKER in cmd:
+                    return cmd.split(bootstrap.HOOK_MARKER, 1)[0].strip().strip("\"'")
+    return None
+
+
+def _check_hook_python(root: Path, *, probe: bool) -> Check:
+    """The registered hook command must launch an interpreter that can run
+    memguard — `python` on the user's PATH is not necessarily the interpreter
+    memguard was pip-installed into, and a mismatch fails silently per call."""
+    exe = _registered_hook_exe(root)
+    if exe is None:
+        return Check("hook python", SKIP, "no memguard hook command registered")
+    if not probe:
+        return Check("hook python", SKIP, f"{exe} (probe skipped)")
+    try:
+        proc = subprocess.run([exe, "-m", "memguard", "--version"],
+                              capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return Check("hook python", WARN,
+                     f"{exe} cannot run: {exc} - fix the interpreter in "
+                     ".claude/settings.json or rerun `memguard init`")
+    if proc.returncode == 0:
+        return Check("hook python", OK, f"{exe} runs memguard")
+    return Check("hook python", WARN,
+                 f"{exe} cannot run memguard (exit {proc.returncode}) - hooks would fail; "
+                 "install memguard into that interpreter or rerun `memguard init`")
+
+
 def _check_db(root: Path) -> tuple[Check, Optional[object]]:
     path = root / db.DIR_NAME / db.DB_NAME
     if not path.exists():
         return Check("database", FAIL, "memory.db missing - run `memguard init`"), None
     try:
-        conn = db.connect(path)
+        conn = db.connect(path, create=False)  # doctor reports, never creates
         row = conn.execute("PRAGMA quick_check").fetchone()
     except Exception as exc:  # noqa: BLE001 - report any corruption as a check failure
         return Check("database", FAIL, f"cannot open/verify: {exc}"), None
@@ -258,9 +320,12 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
 
     checks.append(_check_project_mcp(root, "claude mcp", ".mcp.json"))
     checks.append(_check_project_mcp(root, "gemini mcp", ".gemini/settings.json"))
+    checks.append(_check_kimi_mcp(root))
     checks.append(_check_global_mcp("cline mcp", bootstrap._cline_settings_paths(home)))
     checks.append(_check_global_mcp("antigravity mcp", bootstrap._antigravity_mcp_paths(home)))
+    checks.append(_check_kimi_hooks(home))
     checks.append(_check_hooks(root))
+    checks.append(_check_hook_python(root, probe=probe))
     checks.append(_check_rules(root))
     checks.append(_check_user_store())
     return checks
@@ -271,5 +336,7 @@ def apply_fixes(root: Path, home: Path, echo: Callable[[str], None]) -> None:
     bootstrap._merge_mcp_json(root, echo)
     bootstrap._merge_claude_settings(root, echo)
     bootstrap._merge_gemini_settings(root, echo)
+    bootstrap._merge_kimi_mcp_json(root, echo)
     bootstrap._merge_cline_settings(home, echo)
     bootstrap._merge_antigravity_settings(home, echo)
+    bootstrap._merge_kimi_hooks(home, echo)

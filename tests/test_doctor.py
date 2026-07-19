@@ -59,6 +59,11 @@ def test_bad_key_probe_is_a_fail(root, tmp_path, monkeypatch):
         raise doctor.EmbedError("HTTP 410: model retired")
 
     monkeypatch.setattr(doctor, "embed_texts", _boom)
+
+    class _P:  # the hook-python probe stays mocked: no real subprocess in tests
+        returncode = 0
+
+    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _P())
     r, home = _wired(root)
     checks = doctor.run_checks(r, home, load_config(), probe=True)
     key = next(c for c in checks if c.name == "embedding key")
@@ -99,6 +104,41 @@ def test_fix_reregisters_project_mcp(root, tmp_path):
         == doctor.OK
 
 
+# --- Kimi Code checks ------------------------------------------------------- #
+
+def test_kimi_mcp_warn_when_unregistered_and_fix_repairs(root, tmp_path):
+    r, home = _wired(root)
+    (r / ".kimi-code" / "mcp.json").write_text(json.dumps({"mcpServers": {}}),
+                                               encoding="utf-8")
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    assert _status(checks, "kimi mcp") == doctor.WARN
+    doctor.apply_fixes(r, home, lambda *_: None)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "kimi mcp") \
+        == doctor.OK
+
+
+def test_kimi_hooks_skip_when_not_detected(root, tmp_path, monkeypatch):
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda _x: None)
+    r, home = _wired(root)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False),
+                   "kimi hooks") == doctor.SKIP
+
+
+def test_kimi_hooks_warn_when_detected_unregistered_and_fix_appends(root, tmp_path,
+                                                                    monkeypatch):
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda _x: None)
+    r, home = _wired(root)  # init skips the hooks — Kimi "not installed" yet
+    cfg = home / ".kimi-code" / "config.toml"
+    cfg.parent.mkdir(parents=True)  # Kimi installed later, config never hooked
+    cfg.write_text('theme = "dark"\n', encoding="utf-8")
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    assert _status(checks, "kimi hooks") == doctor.WARN
+    doctor.apply_fixes(r, home, lambda *_: None)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False),
+                   "kimi hooks") == doctor.OK
+    assert 'theme = "dark"' in cfg.read_text(encoding="utf-8")
+
+
 # --- CLI surface ----------------------------------------------------------- #
 
 def test_user_store_skip_when_absent(root):
@@ -122,3 +162,52 @@ def test_doctor_cli_exit_code_and_no_probe(root, monkeypatch):
     r = CliRunner().invoke(cli, ["doctor", "--no-probe"], catch_exceptions=False)
     assert r.exit_code == 0
     assert "[ OK ]" in r.output
+
+
+# --- hook python probe: does the registered interpreter actually run memguard? ---
+
+def test_hook_python_probe_ok_when_interpreter_runs_memguard(root, tmp_path, monkeypatch):
+    r, _home = _wired(root)
+
+    class _P:
+        returncode = 0
+
+    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _P())
+    check = doctor._check_hook_python(r, probe=True)
+    assert check.status == doctor.OK
+
+
+def test_hook_python_probe_warns_when_interpreter_cannot_run_memguard(root, tmp_path,
+                                                                      monkeypatch):
+    r, _home = _wired(root)
+
+    class _P:
+        returncode = 1
+
+    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **k: _P())
+    check = doctor._check_hook_python(r, probe=True)
+    assert check.status == doctor.WARN and "memguard" in check.detail
+
+
+def test_hook_python_probe_skipped_with_no_probe(root, tmp_path, monkeypatch):
+    r, _home = _wired(root)
+    monkeypatch.setattr(doctor.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran")))
+    assert doctor._check_hook_python(r, probe=False).status == doctor.SKIP
+
+
+def test_registered_hook_exe_strips_quotes(root):
+    (root / ".claude").mkdir(exist_ok=True)
+    (root / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command":
+            '"C:\\Program Files\\Python312\\python.exe" -m memguard hook pre-tool-use'}]}]}}),
+        encoding="utf-8")
+    assert doctor._registered_hook_exe(root) == "C:\\Program Files\\Python312\\python.exe"
+
+
+def test_doctor_does_not_create_missing_db(root, tmp_path):
+    r, home = _wired(root)
+    (r / db.DIR_NAME / db.DB_NAME).unlink()
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    assert _status(checks, "database") == doctor.FAIL
+    assert not (r / db.DIR_NAME / db.DB_NAME).exists()

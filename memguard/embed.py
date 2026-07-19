@@ -25,7 +25,8 @@ class EmbedError(Exception):
     """Embedding failed (missing key, HTTP error, bad response)."""
 
 
-def _http_post_json(url: str, payload: dict, headers: dict) -> dict:  # seam for tests
+def _http_post_json(url: str, payload: dict, headers: dict,
+                    timeout: float = _TIMEOUT_S) -> dict:  # seam for tests
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -33,7 +34,7 @@ def _http_post_json(url: str, payload: dict, headers: dict) -> dict:  # seam for
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:  # pragma: no cover - exercised online
         detail = exc.read().decode("utf-8", "replace")[:300]
@@ -68,10 +69,12 @@ def resolve_provider(cfg: dict) -> str:
 
 
 def embed_texts(texts: list[str], *, input_type: str = "query",
-                cfg: dict) -> Optional[list[list[float]]]:
+                timeout: Optional[float] = None, cfg: dict) -> Optional[list[list[float]]]:
     """Embed *texts*; None when embeddings are disabled/unavailable.
 
     *input_type*: "passage" when storing memories, "query" when searching.
+    *timeout*: HTTP timeout override (default 30s); the per-prompt recall path
+    passes a short one so a hung API cannot stall every prompt.
     Raises EmbedError on provider failures (callers degrade to FTS).
     """
     if not texts:
@@ -94,6 +97,7 @@ def embed_texts(texts: list[str], *, input_type: str = "query",
             "encoding_format": "float",
         },
         {"Authorization": f"Bearer {key}"},
+        timeout=_TIMEOUT_S if timeout is None else timeout,
     )
     try:
         return [[float(x) for x in item["embedding"]] for item in data["data"]]

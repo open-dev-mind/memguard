@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from typing import Callable, Optional
 
 from memguard.config import load_config
@@ -318,6 +319,29 @@ def log_recall(conn: sqlite3.Connection, session_id: str,
         [(session_id, scope, mid) for scope, mid in items])
     conn.execute("DELETE FROM recall_log WHERE created_at < datetime('now', ?)",
                  (f"-{_RECALL_LOG_KEEP_DAYS} days",))
+    conn.commit()
+
+
+_GREETED_KEEP_SECONDS = 30 * 86400  # prune on write; sessions never last this long
+
+
+def greeted(conn: sqlite3.Connection, session_id: str) -> bool:
+    """True when *session_id* already got its first-prompt session greeting
+    (Kimi path — SessionStart there cannot inject text)."""
+    if not session_id:
+        return False
+    return conn.execute("SELECT 1 FROM greeted_sessions WHERE session_id = ?",
+                        (session_id,)).fetchone() is not None
+
+
+def mark_greeted(conn: sqlite3.Connection, session_id: str) -> None:
+    """Record the greeting so it fires once per session; prunes old rows."""
+    if not session_id:
+        return
+    conn.execute("INSERT OR IGNORE INTO greeted_sessions (session_id, ts) VALUES (?, ?)",
+                 (session_id, time.time()))
+    conn.execute("DELETE FROM greeted_sessions WHERE ts < ?",
+                 (time.time() - _GREETED_KEEP_SECONDS,))
     conn.commit()
 
 

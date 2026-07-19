@@ -83,6 +83,11 @@ DEFAULTS: dict[str, Any] = {
         # context compaction (never overwrites a handoff updated this session).
         "enabled": True,
     },
+    "rules": {
+        # Built-in guard (not a YAML rule): the agent may not edit
+        # rules.yaml/config.yaml, or it could disable the rule layer itself.
+        "allow_self_edit": False,
+    },
     "verify": {
         # Experimental Stop-hook (Claude only): warn when a reply claims a
         # memory/handoff/question action whose tool never ran this turn.

@@ -37,20 +37,20 @@ def _connect(root: Optional[Path]):
 
 
 def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> None:
-    """Log each fired rule for `memguard report`; never let it break the hook."""
+    """Log each fired rule for `memguard report`; never let it break the hook.
+    The whole body is guarded: a corrupt DB raising sqlite3.DatabaseError here
+    must not turn an already-made BLOCK verdict into an ALLOW."""
     try:
         conn = _connect(root)
-    except FileNotFoundError:
-        return
-    try:
-        for reason in reasons:
-            rid = rules.rule_id_of(reason)
-            if rid:
-                report.record_rule_event(conn, rid, kind)
+        try:
+            for reason in reasons:
+                rid = rules.rule_id_of(reason)
+                if rid:
+                    report.record_rule_event(conn, rid, kind)
+        finally:
+            conn.close()
     except Exception:  # noqa: BLE001 - reporting must not affect enforcement
         pass
-    finally:
-        conn.close()
 
 
 def session_index(root: Optional[Path], payload: dict) -> str:
@@ -337,12 +337,53 @@ def _roi_autoscan(root: Optional[Path]) -> None:
         pass
 
 
-def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
+def _normalize_payload(payload: dict) -> dict:
+    """Smooth client payload quirks at the boundary so the rules engine sees
+    one shape: Kimi's Edit/Write pass `tool_input.path` where Claude passes
+    `file_path` (Bash's `command` matches). Unknown shapes pass through
+    untouched — the rules engine then finds nothing to match and allows
+    (fail-open)."""
+    tin = payload.get("tool_input")
+    if isinstance(tin, dict) and "file_path" not in tin and "path" in tin:
+        payload = dict(payload)
+        payload["tool_input"] = {**tin, "file_path": tin["path"]}
+    return payload
+
+
+def _kimi_first_prompt_block(root: Optional[Path], payload: dict) -> str:
+    """Session-start content for Kimi, delivered on the FIRST prompt of each
+    session: Kimi's SessionStart hook is observation-only (stdout never
+    reaches the context), so the worklog + memory micro-index ride the first
+    UserPromptSubmit instead. Fires exactly once per session_id — and never
+    without one, or every prompt would carry the greeting."""
+    session_id = str(payload.get("session_id") or "")
+    if not session_id:
+        return ""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return ""
+    try:
+        if memory.greeted(conn, session_id):
+            return ""
+        block = "\n".join(p for p in (worklog_index(root, payload),
+                                      session_index(root, payload)) if p)
+        memory.mark_greeted(conn, session_id)
+        return block
+    finally:
+        conn.close()
+
+
+def handle_hook(event: str, payload: dict,
+                client: Optional[str] = None) -> tuple[int, str, str]:
     """Pure dispatcher: returns (exit_code, stdout, stderr). Fail-open."""
     try:
+        payload = _normalize_payload(payload)
         root = _root_for(payload)
         if event == "pre-tool-use":
-            reason = rules.check_pre_tool_use(rules.load_rules(root), payload, root=root)
+            allow_self = bool(load_config(root)["rules"].get("allow_self_edit", False))
+            reason = rules.check_pre_tool_use(rules.load_rules(root), payload, root=root,
+                                              allow_self_edit=allow_self)
             if reason:
                 _record_rule_fires(root, [reason], "block")
                 return (2, "", f"MemGuard blocked this: {reason}")
@@ -364,7 +405,8 @@ def handle_hook(event: str, payload: dict) -> tuple[int, str, str]:
             parts = [worklog_index(root, payload), session_index(root, payload)]
             return (0, "\n".join(p for p in parts if p), "")
         if event == "user-prompt-submit":
-            parts = [recall_block(root, payload), clear_nudge(root, payload)]
+            parts = [_kimi_first_prompt_block(root, payload) if client == "kimi" else "",
+                     recall_block(root, payload), clear_nudge(root, payload)]
             return (0, "\n".join(p for p in parts if p), "")
         if event == "pre-compact":
             return (0, "", pre_compact(root, payload))

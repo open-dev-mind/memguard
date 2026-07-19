@@ -22,6 +22,10 @@ from memguard.embed import EmbedError, embed_texts
 
 SCOPES = ("project", "user", "both")
 
+# Per-prompt recall rides every UserPromptSubmit hook — a hung NVIDIA API with
+# the default 30s timeout would freeze each prompt, so recall gets a short one.
+_RECALL_TIMEOUT_S = 5
+
 
 def _project_conn(root: Optional[Path]):
     if root is None:
@@ -93,7 +97,9 @@ def recall_hits(root: Optional[Path], prompt: str, *, cfg: dict, limit: int,
     (session dedup, token budget) and only what is actually injected counts.
     """
     try:
-        vecs = embed_texts([prompt], input_type="query", cfg=cfg)
+        # short timeout: a hung embeddings API must not stall every prompt
+        vecs = embed_texts([prompt], input_type="query", timeout=_RECALL_TIMEOUT_S,
+                           cfg=cfg)
     except EmbedError:
         return None
     if not vecs:  # provider resolved to none

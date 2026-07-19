@@ -4,7 +4,7 @@
 Jedno narzędzie, dwie warstwy, zero SaaS:
 
 1. **Pamięć** — jeden plik SQLite na projekt, współdzielony przez **wszystkie** CLI AI
-   (Claude Code, Gemini CLI / Antigravity, Codex, …) przez **MCP**. Agent sam zapisuje
+   (Claude Code, Gemini CLI / Antigravity, Kimi Code, Codex, …) przez **MCP**. Agent sam zapisuje
    decyzje i sam je odnajduje — a wstrzykiwanie kontekstu jest **budżetowane tokenowo**,
    więc pamięć nie zjada okna kontekstu.
 2. **Reguły** — deklaratywny `rules.yaml` egzekwowany **hookami, poza modelem**.
@@ -34,7 +34,8 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
   - [Claude Code (pełna, automatyczna)](#1-claude-code--pełna-automatyczna)
   - [Antigravity / Gemini CLI (przez MCP)](#2-antigravity--gemini-cli--przez-mcp)
   - [Cline (VS Code, automatycznie)](#3-cline-vs-code--automatycznie)
-  - [Codex CLI i inne narzędzia MCP](#4-codex-cli-i-inne-narzędzia-mcp)
+  - [Kimi Code CLI (MCP + hooki użytkownika)](#4-kimi-code-cli--mcp--hooki-użytkownika)
+  - [Codex CLI i inne narzędzia MCP](#5-codex-cli-i-inne-narzędzia-mcp)
 - [Co dokładnie robi `memguard init`](#co-dokładnie-robi-memguard-init)
 - [Codzienne użycie — pamięć](#codzienne-użycie--pamięć)
 - [Codzienne użycie — reguły](#codzienne-użycie--reguły)
@@ -134,7 +135,36 @@ katalogu roboczego. Po init przeładuj okno VS Code. Gdy Cline nie jest
 zainstalowany, init pomija ten krok (`skip Cline`), a `.clinerules` i tak
 powstaje — przyda się członkom zespołu używającym Cline.
 
-### 4. Codex CLI i inne narzędzia MCP
+### 4. Kimi Code CLI — MCP + hooki użytkownika
+
+Pamięć (MCP) działa w pełni przez projektowy `.kimi-code/mcp.json` — init
+dokłada wpis sam, jak w `.mcp.json`. Hooki Kimi czyta **wyłącznie z
+konfiguracji użytkownika** `~/.kimi-code/config.toml` (dokładniej:
+`$KIMI_CODE_HOME/config.toml`) — init rejestruje je automatycznie, gdy wykryje
+instalację Kimi (katalog `~/.kimi-code` albo `kimi` w PATH), analogicznie do
+Cline. Gdy Kimi nie jest zainstalowany, krok jest pomijany (`skip Kimi`),
+a `.kimi-code/mcp.json` i `AGENTS.md` i tak powstają.
+
+Rejestrowane zdarzenia: `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+`Stop`, `PreCompact` — bez `SessionStart`, który w Kimi jest tylko
+obserwacyjny (stdout nie trafia do kontekstu), więc blok startowy sesji
+(handoff + mikro-indeks pamięci) wjeżdża na **pierwszym prompcie** sesji,
+dokładnie raz. Działa więc: egzekwowanie reguł z `rules.yaml` na każdej
+edycji i komendzie (Kimi podaje ścieżkę w `tool_input.path` — hook tłumaczy),
+automatyczny recall per prompt, `run_after_edit`, `require_before_stop`.
+Na razie tylko dla Claude Code zostają funkcje czytające transkrypt (payload
+Kimi nie niesie `transcript_path`): autoskan ROI, snapshot PreCompact do
+handoffu, weryfikacja deklaracji (verify).
+
+Instrukcje projektowe lądują w `AGENTS.md` — standardzie, który Kimi czyta sam.
+Po init wystarczy restart sesji w folderze projektu.
+
+**Wskazówka (krok ręczny):** narzędzia pamięci tylko do odczytu możesz
+auto-zatwierdzić, dopisując w `~/.kimi-code/config.toml` reguły
+`[[permission.rules]]` ze wzorcami `mcp__memguard__memory_search`,
+`mcp__memguard__memory_context` itd. Init świadomie nie rusza uprawnień.
+
+### 5. Codex CLI i inne narzędzia MCP
 
 Analogicznie — każde narzędzie z obsługą serwerów MCP stdio dostaje pamięć tym samym
 wpisem (`command: python`, `args: ["-m","memguard","serve"]`). Przykład dla Codex CLI
@@ -162,12 +192,15 @@ nadpisuje Twoich ustawień):
 | `.memguard/config.yaml` | tworzy z bezpiecznymi domyślnymi (nie rusza istniejącego) |
 | `.memguard/rules.yaml` | tworzy z sensownym startem (nie rusza istniejącego) |
 | `.mcp.json` | dokłada serwer `memguard` obok Twoich (Claude Code czyta ten plik) |
-| `.claude/settings.json` | dokłada 5 hooków (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) obok Twoich |
+| `.claude/settings.json` | dokłada 6 hooków (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) obok Twoich |
 | `.gemini/settings.json` | dokłada serwer `memguard` obok Twoich (Gemini CLI czyta ten plik) |
+| `.kimi-code/mcp.json` | dokłada serwer `memguard` obok Twoich (Kimi Code czyta ten plik) |
 | Globalne ustawienia Cline | dokłada serwer `memguard` do `cline_mcp_settings.json` (tylko gdy Cline jest zainstalowany; plik jest per-użytkownik, poza projektem) |
+| `~/.kimi-code/config.toml` | dokłada 5 hooków `[[hooks]]` (tylko gdy Kimi Code jest wykryty; plik jest per-użytkownik, poza projektem; reszta pliku nietknięta) |
 | `CLAUDE.md` | wstawia blok między `<!-- MEMGUARD:START/END -->` (aktualizuje tylko ten blok): kiedy szukać, kiedy zapisywać |
 | `GEMINI.md` | jw. dla Gemini CLI / Antigravity + instrukcja ręcznego egzekwowania `rules.yaml` (brak hooków w tych CLI) |
 | `.clinerules` | jw. dla Cline + instrukcja podawania `project_dir` (serwer globalny); gdy `.clinerules` jest katalogiem, powstaje `memguard.md` w środku |
+| `AGENTS.md` | jw. dla Kimi Code i innych czytających standard + wskazówka `project_dir` i reguł egzekwowanych hookami, gdzie zarejestrowane |
 | `.gitignore` | dokłada `.memguard/memory.db*` (baza jest lokalna; config i reguły commitujesz) |
 
 Odinstalowanie = usunięcie tych wpisów i katalogu `.memguard/`.
@@ -226,7 +259,7 @@ dla progu automatycznego recallu.
 
 | Kanał | Kiedy | Koszt |
 |---|---|---|
-| Mikro-indeks (`SessionStart`) | start sesji / po `/clear` | ~250 tokenów |
+| Mikro-indeks (`SessionStart`) | start sesji / po `/clear` | sufit ~500 tokenów (2 budżetowane bloki à ~250: handoff+pytania, potem indeks pamięci) |
 | Auto-recall (`UserPromptSubmit`) | każdy prompt; wektorowo z progiem pewności (z kluczem) albo lokalny FTS | zwykle cisza; trafienie = wskaźnik ~15 tokenów |
 | Na żądanie (MCP `memory_search`/`memory_get`/`memory_context`) | gdy agent potrzebuje | tyle, ile pobierze |
 
@@ -271,8 +304,15 @@ rules:
   - id: no-dangerous-commands        # ← włączone od startu
     type: block_commands
     patterns:
-      - "git push[^|;&]*--force(?!-with-lease)"
-      - "rm\\s+-rf\\s+[/~]"
+      - "git push[^|;&]*(--force(?!-with-lease)|\\s-[a-zA-Z]*f[a-zA-Z]*\\b)"
+      - "rm\\s+-[rRfF]+\\s+[/~]"                        # łączone -rf/-fr
+      - "rm\\s+-\\w*r\\w*\\s+[^|;&]*-\\w*f\\w*\\s+[/~]"  # rozdzielone flagi
+      - "rm\\s+-\\w*f\\w*\\s+[^|;&]*-\\w*r\\w*\\s+[/~]"
+      # Remove-Item: tylko korzeń dysku / katalog domowy (analogicznie do rm)
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*[A-Za-z]:\\(?=\s|$|["''])'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*~(?=[/\s\\'']|$)'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*%USERPROFILE%'
+      - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*(\$env:USERPROFILE|\$HOME)'
 
   - id: no-commits-on-main           # włącz w repo z flow przez PR
     type: protect_branch
@@ -349,6 +389,8 @@ roi:
   min_injections: 3     # nie oceniaj wpisu przed tyloma wstrzyknięciami
 precompact:
   enabled: true         # snapshot stanu pracy do handoffu przed kompakcją
+rules:
+  allow_self_edit: false  # true = agent może edytować rules.yaml/config.yaml (odradzane)
 ```
 
 Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[local-embeddings]"`.
@@ -373,8 +415,9 @@ Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[l
 ciche punkty awarii naraz — parsowalność `config.yaml`, ważność klucza (robi
 jedno realne wywołanie embeddingu, więc łapie martwy klucz i model po EOL:
 HTTP 401/410), pokrycie embeddingów, rejestrację serwera MCP w `.mcp.json`,
-`.gemini/settings.json`, globalnym Cline i wszystkich wariantach Antigravity,
-hooki w `.claude/settings.json`, integralność bazy (`PRAGMA quick_check`) i
+`.gemini/settings.json`, `.kimi-code/mcp.json`, globalnym Cline i wszystkich
+wariantach Antigravity, hooki w `.claude/settings.json` i
+`~/.kimi-code/config.toml`, integralność bazy (`PRAGMA quick_check`) i
 walidację `rules.yaml`. Wynik to tabela OK/WARN/FAIL + kod wyjścia (1 przy FAIL).
 `memguard doctor --fix` naprawia rejestracje MCP/hooków (te scalane przez
 `init`); `--no-probe` pomija wywołanie sieciowe.
@@ -409,7 +452,13 @@ ostrzeżeniem. Domyślnie wyłączone — fałszywy alarm kosztuje jedną turę.
 **Reguła blokuje coś, czego potrzebuję.**
 Edytuj `.memguard/rules.yaml` (ustaw `enabled: false` albo zawęź wzorzec) — działa od
 następnego wywołania. To jest świadomie plik pod kontrolą człowieka, nie agenta:
-domyślne reguły nie dają agentowi prawa edycji `.memguard/`… chyba że mu je nadasz.
+wbudowana straż `memguard-self-protection` (w kodzie hooka, nie w YAML — reguła YAML
+nie potrafiłaby ochronić samej siebie) blokuje edycje `rules.yaml` i `config.yaml`
+przez narzędzia Edit/Write, bo inaczej agent mógłby po prostu wyłączyć całą warstwę
+reguł. Człowiek może ją znieść wpisem `rules.allow_self_edit: true` w
+`.memguard/config.yaml` (który sam też jest chroniony). Uczciwie: to pułapka na
+ścieżce edycji, nie sandbox — komenda shellowa (`Bash`/`PowerShell`) może ją obejść;
+straż istnieje po to, by agent nie wyłączył reguł *po cichu, zwykłą edycją pliku*.
 
 **`tests-before-stop` zapętli agenta?**
 Nie — po jednym zablokowanym stopie bezpiecznik (`stop_hook_active`) przepuszcza
@@ -425,7 +474,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 283 testy, w pełni offline, bez kluczy
+python -m pytest -q     # 384 testy, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -435,6 +484,63 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.5.0 — 2026-07-19
+Pakiet utwardzeń warstwy reguł i integracji (review bezpieczeństwa).
+
+- **Integracja Kimi Code CLI (piąte narzędzie)**: `memguard init` dokłada
+  serwer MCP do projektowego `.kimi-code/mcp.json` i — gdy wykryje Kimi —
+  dopisuje hooki `[[hooks]]` do użytkowej `~/.kimi-code/config.toml`
+  (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`;
+  wyłącznie dozwolone pola, bez `SessionStart`, bo w Kimi jest obserwacyjny).
+  Blok startowy sesji (handoff + mikro-indeks) wjeżdża więc na **pierwszym
+  prompcie** sesji — dokładnie raz, śledzone w nowej tabeli
+  `greeted_sessions`. Silnik reguł rozumie payload Kimi (`tool_input.path`
+  zamiast `file_path`), hook dostaje opcję `--client`, a blok instrukcji
+  ląduje teraz też w `AGENTS.md`. `doctor` dostaje checki `kimi mcp` /
+  `kimi hooks` (WARN, naprawiane przez `--fix`).
+- **Wbudowana straż `memguard-self-protection`**: domyślne reguły chroniły tylko
+  sekrety, a `rules.yaml` przeładowuje się przy każdym wywołaniu narzędzia — agent
+  mógł wpisać `enabled: false` i zdjąć całą warstwę. Od teraz edycje
+  `.memguard/rules.yaml` i `.memguard/config.yaml` przez Edit/Write blokuje straż
+  zaszyta w kodzie hooka (reguła YAML nie potrafi ochronić samej siebie). Opt-out
+  dla człowieka: `rules.allow_self_edit: true` w `config.yaml` (sam chroniony).
+  To pułapka na ścieżce edycji, nie sandbox — shell może ją obejść.
+- **Wstrzyknięcie komendy przez `{file}` w `run_after_edit` załatane**: ścieżka
+  podstawiana do komendy `shell=True` jest cytowana (`list2cmdline` na Windows,
+  `shlex.quote` na POSIX) — nazwa pliku z `&` albo spacją nie wychodzi już poza
+  komendę (i nie omija `block_commands`).
+- **Werdykt BLOCK przeżywa awarię telemetrii**: zapis trafienia reguły do
+  uszkodzonej bazy rzucał `sqlite3.DatabaseError` w catch-all hooka (fail-open)
+  i zamieniał blok na zgodę — logowanie jest teraz w pełni osłonięte, decyzja
+  o bloku zostaje.
+- **Mocniejsze domyślne wzorce `no-dangerous-commands`**: `git push -f` obok
+  `--force` (`--force-with-lease` nadal dozwolony), w tym łączone skróty jak
+  `-fu` (dowolny jednomyślnikowy token z `f`; `--follow-tags` i gałęzie typu
+  `fix-f` zostają dozwolone), `rm` z flagami łączonymi (`-rf`/`-fr`) i
+  rozdzielonymi (`-r … -f`, `-f … -r`) wobec `/` i `~`, oraz PowerShellowe
+  `Remove-Item -Recurse -Force` (dowolna kolejność flag, case-insensitive) —
+  ale tylko wobec korzeni dysków i katalogu domowego (`C:\`, `~`,
+  `%USERPROFILE%`, `$HOME`), analogicznie do `rm`: rutynowe kasowanie
+  (`.\build`, `node_modules`, `C:\projekt\build`) pozostaje dozwolone.
+- **Recall nie wisi na martwym API**: wywołanie embeddingu na ścieżce
+  per-prompt ma timeout 5 s zamiast 30 s (zapis i bench zostają przy 30 s).
+- **CLI nie sadzi już `.memguard/memory.db` w obojętnie jakim katalogu**:
+  komendy projektowe (`stats`, `show`, `search`, `add`, `handoff`, `questions`,
+  `gc`, `supersede`, `reembed`, `report`, `roi`) bez projektu wypisują czytelny
+  błąd ze wskazówką `memguard init` (i że `--scope=user` działa wszędzie) i
+  kończą się niezerowo, niczego nie tworząc — tak jak serwer MCP. `doctor`
+  raportuje brak bazy zamiast ją tworzyć.
+- **Rejestracje używają `sys.executable` zamiast gołego `python`** (hooki
+  cytowane pod shella, wpisy MCP jako czysty argv[0]) — koniec z cichym
+  rozminięciem interpreterów. `doctor` dokłada sondę `hook python`: uruchamia
+  zarejestrowany interpreter z `-m memguard --version` i ostrzega, gdy nie
+  umie odpalić memguarda (pomijana przez `--no-probe`).
+- **Matcher `PreToolUse` zawężony z `*`** do narzędzi faktycznie obsługiwanych
+  (Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell) — Python nie startuje już
+  przy każdym wywołaniu dowolnego narzędzia.
+- Korekty dokumentacji: 6 hooków (jest `PreCompact`), 12 narzędzi MCP, sufit
+  SessionStart ~500 tokenów (2 bloki à ~250), aktualna liczba testów.
 
 ### 0.4.4 — 2026-07-17
 Katalog modeli rozszerzony o darmowe endpointy NVIDIA NIM.

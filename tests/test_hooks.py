@@ -344,3 +344,140 @@ def test_clear_nudge_coexists_with_recall(root, conn, cfg, tmp_path):
                       {"cwd": str(root), "prompt": "how does auth work here?",
                        "session_id": "n4", "transcript_path": str(f)})[1]
     assert "JWT" in out and "<memguard-nudge>" in out
+
+
+# --- self-protection of the rules layer (built-in guard, config opt-out) ---
+
+def test_pre_tool_use_blocks_rules_yaml_edit_by_default(root):
+    code, _out, err = handle_hook("pre-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root),
+                                   "tool_input": {"file_path": str(
+                                       root / db.DIR_NAME / "rules.yaml")}})
+    assert code == 2 and "memguard-self-protection" in err
+
+
+def test_pre_tool_use_allows_rules_yaml_edit_with_opt_out(root):
+    _write_cfg(root, "rules:\n  allow_self_edit: true\n")
+    code, _out, err = handle_hook("pre-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root),
+                                   "tool_input": {"file_path": str(
+                                       root / db.DIR_NAME / "rules.yaml")}})
+    assert code == 0 and err == ""
+
+
+def test_block_verdict_survives_corrupt_db(root):
+    """Reporting a rule fire into a corrupt DB must not turn BLOCK into ALLOW."""
+    (root / db.DIR_NAME / db.DB_NAME).write_bytes(b"definitely not sqlite")
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",
+        encoding="utf-8")
+    code, _out, err = handle_hook("pre-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root),
+                                   "tool_input": {"file_path": str(root / ".env")}})
+    assert code == 2 and "secrets" in err
+
+
+# --- Kimi: first-prompt session block (SessionStart is observation-only there) ---
+
+def test_kimi_first_prompt_carries_session_block_once(root, conn, cfg):
+    _seed(conn, cfg, "we use postgres")
+    payload = {"cwd": str(root), "prompt": "unrelated frontend styling",
+               "session_id": "k1"}
+    code, out, _err = handle_hook("user-prompt-submit", payload, client="kimi")
+    assert code == 0 and "postgres" in out and "<memguard>" in out
+    assert handle_hook("user-prompt-submit", payload, client="kimi")[1] == ""
+    other = dict(payload, session_id="k2")  # a new session gets it again
+    assert "postgres" in handle_hook("user-prompt-submit", other, client="kimi")[1]
+
+
+def test_kimi_first_prompt_includes_worklog(root, conn):
+    from memguard import worklog
+    worklog.set_handoff(conn, goal="migrate auth")
+    payload = {"cwd": str(root), "prompt": "hello there", "session_id": "k3"}
+    out = handle_hook("user-prompt-submit", payload, client="kimi")[1]
+    assert "<memguard-worklog>" in out and "migrate auth" in out
+
+
+def test_kimi_greeting_never_fires_without_session_id(root, conn, cfg):
+    _seed(conn, cfg, "we use postgres")
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "unrelated frontend styling"},
+                      client="kimi")[1]
+    assert out == ""  # no session_id -> no greeting, or every prompt would carry it
+
+
+def test_kimi_greeting_marks_session_even_when_quiet(root, conn):
+    payload = {"cwd": str(root), "prompt": "hello there", "session_id": "k-empty"}
+    assert handle_hook("user-prompt-submit", payload, client="kimi") == (0, "", "")
+    assert memory.greeted(conn, "k-empty")  # checked once, never per prompt
+
+
+def test_claude_path_has_no_first_prompt_block(root, conn, cfg):
+    _seed(conn, cfg, "we use postgres")
+    payload = {"cwd": str(root), "prompt": "unrelated frontend styling",
+               "session_id": "c1"}
+    assert handle_hook("user-prompt-submit", payload)[1] == ""  # client=None
+    assert handle_hook("user-prompt-submit", payload, client="claude")[1] == ""
+
+
+# --- Kimi payload shape: Edit/Write carry tool_input.path, not file_path -----
+
+def test_kimi_path_field_blocks_secret_edit(root):
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",
+        encoding="utf-8")
+    code, _out, err = handle_hook("pre-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root),
+                                   "tool_input": {"path": str(root / ".env")}})
+    assert code == 2 and "secrets" in err
+
+
+def test_kimi_path_field_self_protection(root):
+    code, _out, err = handle_hook("pre-tool-use",
+                                  {"tool_name": "Write", "cwd": str(root),
+                                   "tool_input": {"path": str(
+                                       root / db.DIR_NAME / "rules.yaml")}})
+    assert code == 2 and "memguard-self-protection" in err
+
+
+def test_kimi_path_field_runs_after_edit(root, monkeypatch):
+    ran = {}
+
+    class _P:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        ran["cmd"] = cmd
+        return _P()
+
+    monkeypatch.setattr(rules.shutil, "which", lambda _x: "tool")
+    monkeypatch.setattr(rules.subprocess, "run", fake_run)
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: fmt\n    type: run_after_edit\n    glob: '*.py'\n"
+        "    command: 'fmt {file}'\n",
+        encoding="utf-8")
+    code, _out, _err = handle_hook("post-tool-use",
+                                   {"tool_name": "Write", "cwd": str(root),
+                                    "tool_input": {"path": str(root / "x.py")}})
+    assert code == 0 and str(root / "x.py") in ran["cmd"]
+
+
+def test_unknown_tool_input_shape_fails_open(root):
+    code, _out, _err = handle_hook("pre-tool-use",
+                                   {"tool_name": "Edit", "cwd": str(root),
+                                    "tool_input": {"weird": "shape"}})
+    assert code == 0
+
+
+# --- Kimi payloads carry no transcript_path: transcript features stay quiet ---
+
+def test_pre_compact_no_transcript_no_session_is_quiet(root, conn):
+    assert handle_hook("pre-compact", {"cwd": str(root)}) == (0, "", "")
+
+
+def test_clear_nudge_quiet_without_transcript_path(root, conn):
+    payload = {"cwd": str(root), "prompt": "keep working on the parser please",
+               "session_id": "n5"}  # no transcript_path (Kimi shape)
+    assert handle_hook("user-prompt-submit", payload)[1] == ""

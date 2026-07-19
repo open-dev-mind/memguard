@@ -11,6 +11,7 @@ def test_connect_creates_schema(conn):
     tables = {r["name"] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type IN ('table','trigger')")}
     assert "memories" in tables and "memories_ai" in tables
+    assert "greeted_sessions" in tables
 
 
 def test_fts_stays_in_sync(conn):

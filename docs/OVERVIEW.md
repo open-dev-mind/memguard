@@ -2,7 +2,7 @@
 
 ## Problem, który rozwiązuje
 
-Agenci AI (Claude Code, Antigravity, Cline, Codex…) mają **amnezję między sesjami**
+Agenci AI (Claude Code, Antigravity, Cline, Kimi Code, Codex…) mają **amnezję między sesjami**
 i **rozmywającą się dyscyplinę**. Po `/clear` albo po przekroczeniu okna kontekstu
 znika wszystko: podjęte decyzje architektoniczne, konwencje projektu, dlaczego coś
 zrobiono tak a nie inaczej. A reguły wpisane do `CLAUDE.md` model traktuje jak
@@ -45,8 +45,8 @@ i znika przy kompakcji; hook działa poza modelem — nie da się go zignorować
 ## Jak to działa pod spodem
 
 **Serwer MCP (stdio, JSON-RPC 2.0)** — brama do pamięci dla każdego narzędzia MCP.
-Bez SDK, bez zależności — mały serwer to niezawodny serwer. Udostępnia 9 narzędzi
-(memory, handoff, questions). Opisy narzędzi pełnią rolę „standing instructions" —
+Bez SDK, bez zależności — mały serwer to niezawodny serwer. Udostępnia 12 narzędzi
+(memory, handoff, questions, delegacja kodu). Opisy narzędzi pełnią rolę „standing instructions" —
 to właśnie one sprawiają, że agent **sam** zapisuje i przywołuje pamięć, bez
 proszenia przez dewelopera.
 
@@ -119,7 +119,8 @@ rules:
 
   - id: no-dangerous-commands    # <- ON od startu
     type: block_commands
-    patterns: ["git push[^|;&]*--force(?!-with-lease)", "rm\\s+-rf\\s+[/~]"]
+    patterns: ["git push[^|;&]*(--force(?!-with-lease)|\\s-[a-zA-Z]*f[a-zA-Z]*\\b)",
+               "rm\\s+-[rRfF]+\\s+[/~]", ...]  # + Remove-Item -Recurse -Force wobec C:\ i ~
 ```
 
 | Typ | Zdarzenie | Efekt |
@@ -138,7 +139,7 @@ przykładów).
 
 ---
 
-## Integracja — jedna komenda, cztery narzędzia
+## Integracja — jedna komenda, pięć narzędzi
 
 ```bash
 memguard init .
@@ -152,11 +153,13 @@ zainstalowane narzędzia i podpina się do każdego:
   `~/.gemini/{config,antigravity,antigravity-ide}/mcp_config.json`.
 - **Cline** — globalne `~/.cline/data/settings/` (Cline 4.x) i storage VS Code
   (Cline 3.x).
+- **Kimi Code** — projektowe `.kimi-code/mcp.json` (MCP) + hooki w użytkowej
+  `~/.kimi-code/config.toml` (gdy Kimi wykryty).
 - **Codex i inne MCP** — wskazujesz `python -m memguard serve` w ich configu.
 
-Dokłada też blok do `CLAUDE.md`/`GEMINI.md`/`.clinerules` (instrukcje jak używać
-pamięci) i rozszerza `.gitignore` (baza jest ignorowana — commituje się config
-i reguły, nie binarka).
+Dokłada też blok do `CLAUDE.md`/`GEMINI.md`/`AGENTS.md`/`.clinerules`
+(instrukcje jak używać pamięci) i rozszerza `.gitignore` (baza jest ignorowana —
+commituje się config i reguły, nie binarka).
 
 Opcjonalnie `--style fable` wstrzykuje wspólny blok stylu pracy do
 `CLAUDE.md`/`GEMINI.md`/`AGENTS.md`.
@@ -190,7 +193,7 @@ memguard questions close 1
 
 **`memguard doctor`** — jedna komenda diagnozuje całe okablowanie: parsowalność
 configu, ważność klucza (realny próbny embedding łapie 401/410), rejestracje MCP we
-wszystkich czterech narzędziach, hooki, integralność bazy, `rules.yaml`, pamięć
+wszystkich pięciu narzędziach, hooki, integralność bazy, `rules.yaml`, pamięć
 użytkownika. `--fix` naprawia rejestracje. Wykrywa 5 znanych „cichych awarii",
 w których agent po prostu **milcząco działa bez pamięci**.
 

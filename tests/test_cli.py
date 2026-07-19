@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from click.testing import CliRunner
 
 from memguard.cli import cli
@@ -73,6 +74,24 @@ def test_hook_command_survives_garbage_stdin(root):
     assert r.exit_code == 0
 
 
+def test_hook_command_accepts_client_option(root):
+    _invoke(["init", str(root)])
+    payload = json.dumps({"cwd": str(root), "prompt": "hello there",
+                          "session_id": "cli-k1"})
+    r = CliRunner().invoke(cli, ["hook", "user-prompt-submit", "--client=kimi"],
+                           input=payload)
+    assert r.exit_code == 0
+
+
+def test_hook_command_blocks_kimi_style_edit(root):
+    """Kimi's Edit passes tool_input.path (not file_path) — rules still bite."""
+    _invoke(["init", str(root)])
+    payload = json.dumps({"tool_name": "Edit", "cwd": str(root),
+                          "tool_input": {"path": str(root / ".env")}})
+    r = CliRunner(mix_stderr=False).invoke(cli, ["hook", "pre-tool-use"], input=payload)
+    assert r.exit_code == 2
+
+
 def test_rules_show_and_check(root):
     _invoke(["init", str(root)])
     r = _invoke(["rules", "show"])
@@ -88,3 +107,40 @@ def test_show_command(root):
     assert "tags:" in r.output
     missing = CliRunner().invoke(cli, ["show", "9"])
     assert missing.exit_code != 0
+
+
+# --- strict project-root resolution: never plant a .memguard/ in a random cwd ---
+
+@pytest.mark.parametrize("args", [
+    ["stats"],
+    ["show", "1"],
+    ["handoff"],
+    ["questions"],
+    ["questions", "add", "is the deploy automated?"],
+    ["questions", "close", "1"],
+    ["gc"],
+    ["supersede", "2", "1"],
+    ["reembed"],
+    ["add", "a memory", "--no-embed"],
+    ["search", "auth", "--mode=fts"],
+    ["search", "auth", "--mode=fts", "--scope=project"],
+    ["report"],
+    ["roi"],
+])
+def test_project_commands_refuse_without_project(tmp_path, monkeypatch, args):
+    monkeypatch.delenv("MEMGUARD_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    r = CliRunner(mix_stderr=False).invoke(cli, args)
+    assert r.exit_code != 0, args
+    assert "memguard init" in r.stderr, args
+    assert not (tmp_path / ".memguard").exists(), args
+
+
+def test_user_scope_commands_work_without_project(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMGUARD_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    r = _invoke(["add", "a personal preference", "--scope=user", "--no-embed"])
+    assert r.exit_code == 0 and "saved #" in r.output
+    r = _invoke(["search", "preference", "--mode=fts", "--scope=user"])
+    assert r.exit_code == 0 and "personal preference" in r.output
+    assert not (tmp_path / ".memguard").exists()

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from memguard import rules
+import pytest
+
+from memguard import bootstrap, rules
 from memguard.rules import Rule
 
 
@@ -269,3 +271,103 @@ def test_validate_new_rule_types(root):
         encoding="utf-8")
     problems = rules.validate_rules(root)
     assert len(problems) == 1 and "t: missing 'paths'" in problems[0]
+
+
+# --- built-in self-protection (rules.yaml / config.yaml are human-controlled) ---
+
+def test_self_protection_blocks_rules_and_config_edits(root):
+    for name in ("rules.yaml", "config.yaml"):
+        fp = str(root / ".memguard" / name)
+        deny = rules.check_pre_tool_use(
+            [], _payload("Edit", {"file_path": fp}, root), root=root)
+        assert deny and "memguard-self-protection" in deny, name
+        assert "allow_self_edit" in deny
+
+
+def test_self_protection_opt_out_allows_edits(root):
+    fp = str(root / ".memguard" / "rules.yaml")
+    assert rules.check_pre_tool_use(
+        [], _payload("Edit", {"file_path": fp}, root), root=root,
+        allow_self_edit=True) is None
+
+
+def test_self_protection_leaves_other_memguard_files_alone(root):
+    fp = str(root / ".memguard" / "notes.txt")
+    assert rules.check_pre_tool_use(
+        [], _payload("Edit", {"file_path": fp}, root), root=root) is None
+
+
+def test_self_protection_does_not_hook_shell_commands(root):
+    # documented limitation: a tripwire on the edit path, not a sandbox
+    cmd = "echo x > " + str(root / ".memguard" / "rules.yaml")
+    assert rules.check_pre_tool_use(
+        [], _payload("Bash", {"command": cmd}, root), root=root) is None
+
+
+# --- run_after_edit {file} quoting (command injection) ---
+
+def test_run_after_edit_quotes_hostile_filename(tmp_path, monkeypatch):
+    import os
+    import sys
+    # a real interpreter must back `python` regardless of the ambient PATH
+    monkeypatch.setenv("PATH", os.path.dirname(sys.executable)
+                       + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setattr(rules.shutil, "which", lambda _x: "python")
+    evil = tmp_path / "evil & mkdir PWNED & .py"
+    evil.write_text("x", encoding="utf-8")
+    r = [Rule("fmt", "run_after_edit",
+              data={"glob": "*.py",
+                    "command": "python -c \"import sys; print('LEGIT'); sys.exit(1)\" {file}"})]
+    notes = rules.run_post_tool_use(r, _payload("Edit", {"file_path": str(evil)}, tmp_path))
+    assert notes and "LEGIT" in notes[0]      # the legit command ran and is reported
+    assert not (tmp_path / "PWNED").exists()  # the injected suffix did not
+
+
+# --- default no-dangerous-commands patterns ---
+
+def _default_command_rule(root):
+    rules.rules_path(root).write_text(bootstrap.DEFAULT_RULES_YAML, encoding="utf-8")
+    return next(r for r in rules.load_rules(root)
+                if r.id == "no-dangerous-commands" and r.enabled)
+
+
+@pytest.mark.parametrize("cmd", [
+    "git push -f origin main",
+    "git push origin main -f",
+    "git push --force origin main",
+    "git push -fu origin main",
+    "git push -uf origin main",
+    "rm -rf /",
+    "rm -fr ~",
+    "rm -r -f /",
+    "rm -f -r ~",
+    "Remove-Item -Recurse -Force C:\\",
+    "Remove-Item C:\\ -Recurse -Force",
+    'Remove-Item -Recurse -Force "C:\\"',
+    "Remove-Item -Force -Recurse ~",
+    "Remove-Item -Recurse -Force ~/",
+    "remove-item -recurse -force $env:USERPROFILE",
+    'Remove-Item -Recurse -Force "%USERPROFILE%"',
+    "Remove-Item -Recurse -Force $HOME",
+])
+def test_default_patterns_block_bypasses(root, cmd):
+    deny = rules.check_pre_tool_use(
+        [_default_command_rule(root)], _payload("Bash", {"command": cmd}, root))
+    assert deny, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "git push --force-with-lease origin main",
+    "git push --follow-tags",
+    "git push origin main",
+    "git push origin fix-f",
+    "rm -rf ./build",
+    "rm -rf node_modules",
+    "Remove-Item -Recurse ./build",
+    "Remove-Item -Recurse -Force ./build",
+    "Remove-Item -Force -Recurse C:\\projects\\foo\\build",
+    "Remove-Item -Recurse -Force C:\\x",
+])
+def test_default_patterns_keep_legit_commands_allowed(root, cmd):
+    assert rules.check_pre_tool_use(
+        [_default_command_rule(root)], _payload("Bash", {"command": cmd}, root)) is None

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from click.testing import CliRunner
 
-from memguard import db, mcp, scopes
+from memguard import db, embed, mcp, scopes
 from memguard import memory as mem
 from memguard.cli import cli
 from memguard.hooks import handle_hook
@@ -170,3 +170,19 @@ def test_recall_hits_none_when_stores_hold_no_vectors(root, conn, monkeypatch):
     monkeypatch.setattr(scopes, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
     # embedding works, but nothing is embedded -> unavailable, not silence
     assert scopes.recall_hits(root, "q", cfg=_CFG, limit=3, min_score=0.5) is None
+
+
+def test_recall_uses_short_network_timeout(root, conn, monkeypatch):
+    """Recall rides every UserPromptSubmit hook: a hung API must not stall it
+    with the default 30s HTTP timeout."""
+    seen = {}
+
+    def fake_post(url, payload, headers, timeout=None):
+        seen["timeout"] = timeout
+        return {"data": [{"embedding": [1.0, 0.0]}]}
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(embed, "_http_post_json", fake_post)
+    cfg = {"embedding": {"provider": "nvidia", "model": "m"}}
+    scopes.recall_hits(root, "anything", cfg=cfg, limit=3, min_score=0.5)
+    assert seen["timeout"] == 5
