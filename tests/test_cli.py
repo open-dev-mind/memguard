@@ -264,6 +264,30 @@ def test_review_reject_all(root):
     assert r.exit_code == 0 and "rejected 2" in r.output and "no open candidates" in r.output
 
 
+def test_review_stdout_is_utf8_despite_legacy_locale(tmp_path):
+    """`review` prints real candidate content, often non-ASCII; without
+    forcing the encoding, Windows emits it in the console codepage under a
+    legacy locale and Polish diacritics come out as mojibake (memory #30)."""
+    import os
+    import subprocess
+    import sys
+
+    from memguard import db as db_mod
+
+    (tmp_path / ".memguard").mkdir()
+    conn = db_mod.connect(tmp_path / ".memguard" / "memory.db")
+    conn.execute("INSERT INTO capture_queue (content) VALUES "
+                 "('decyzja: przełączyć kolejkę na żółty tryb (ąćęłńóśźż)')")
+    conn.commit()
+    conn.close()
+    env = {**os.environ, "PYTHONIOENCODING": "cp1250",
+          "MEMGUARD_HOME": str(tmp_path / "mg-home")}
+    r = subprocess.run([sys.executable, "-m", "memguard", "review"],
+                       capture_output=True, cwd=tmp_path, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert "żółty tryb (ąćęłńóśźż)".encode("utf-8") in r.stdout
+
+
 def test_similar_reports_no_pairs_on_empty_memory(root):
     r = _invoke(["similar"])
     assert r.exit_code == 0 and "No candidate pairs" in r.output

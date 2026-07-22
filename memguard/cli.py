@@ -569,7 +569,14 @@ def _force_utf8_stdio() -> None:
     Polish systems): UTF-8 payloads from the AI CLI get mangled BEFORE the
     JSON parse, so non-ASCII memory content is stored corrupted — and hook
     stdout written in cp1250 is read back by the CLI as UTF-8 garbage.
-    Human-facing commands stay untouched (the console handles those)."""
+
+    Most human-facing commands stay untouched: a real Windows console gets
+    correct Unicode I/O from Python regardless of codepage (PEP 528), so
+    forcing this would be redundant there. `review` is the exception — its
+    output is real transcript content (often non-ASCII) and gets viewed
+    through pipes/terminal wrappers that DON'T get PEP 528's console-API
+    path (redirected output, some terminal emulators), where the legacy
+    codepage fallback still mangles it (see memory #30)."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -644,6 +651,7 @@ def review(scan, accept_id, mtype, reject_id, reject_all) -> None:
     """Review passively captured memory candidates (nothing saves without you)."""
     from memguard import capture  # noqa: PLC0415
 
+    _force_utf8_stdio()  # candidate text is real transcript content, often non-ASCII
     root = _project_root()
     conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     expired = capture.expire_stale(conn)
