@@ -116,6 +116,20 @@ def test_session_start_delta_skips_unchanged_handoff(root, conn):
     assert "do the other thing" in third
 
 
+def test_session_start_first_call_gives_full_index_despite_handoff(root, conn, cfg):
+    # regression: worklog_index() runs before session_index() at session-start
+    # and (when a handoff exists) writes its OWN watermark row first, with
+    # last_memory_id still NULL - session_index() must not mistake that row
+    # for "this client has already seen the memory index"
+    from memguard import worklog
+    worklog.set_handoff(conn, next_step="do the thing")
+    _seed(conn, cfg, "we use postgres")
+    out = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "do the thing" in out
+    assert "This project has" in out and "Recent/most used" in out
+    assert "new memories since your last session" not in out
+
+
 def test_session_start_delta_can_be_disabled(root, conn, cfg):
     _write_cfg(root, "session_start:\n  delta: false\n")
     _seed(conn, cfg, "we use postgres")

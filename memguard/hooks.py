@@ -85,9 +85,14 @@ def session_index(root: Optional[Path], payload: dict, *, client: Optional[str] 
         types = ", ".join(f"{k}: {v}" for k, v in st["by_type"].items())
         key = client or "default"
         wm = worklog.get_watermark(conn, key) if cfg["session_start"].get("delta", True) else None
+        # worklog_index() (called first at session-start) may already have
+        # inserted this client's row for its OWN hash tracking, with
+        # last_memory_id still NULL - that must still count as "never sent
+        # the memory index to this client", not as an established watermark.
+        seen_before = wm is not None and wm["last_memory_id"] is not None
         max_id = _max_memory_id(conn)
 
-        if wm is not None:
+        if seen_before:
             last_id = int(wm["last_memory_id"] or 0)
             worklog.set_watermark(conn, key, last_memory_id=max_id)
             new_rows = conn.execute(
