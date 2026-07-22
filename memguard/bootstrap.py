@@ -125,14 +125,21 @@ rules:
 """
 
 _MEMORY_USAGE_LINES = """\
-- BEFORE starting any non-trivial task: `memory_query` —
-  do not re-derive prior decisions or conventions from scratch.
-- SAVE with `memory_add` (one concise fact per call) the moment you:
-  fix a non-obvious bug (save the root cause), choose a library/architecture
-  (save the decision + why), establish a convention, or the user states a
-  preference.
+- BEFORE starting non-trivial work — and again before a new sub-task that
+  touches unfamiliar code — `memory_query`: do not re-derive prior decisions,
+  conventions, or bug root causes from scratch.
+- SAVE with `memory_add` (one fact per call — three things to save means
+  three calls) the moment you: fix a non-obvious bug (save the root cause),
+  choose a library/architecture (save the decision + why), establish a
+  convention, or the user states a preference.
 - Do NOT save what the code, config or git history already shows.
   Memory is shared by all AI tools working on this project.
+- When a fact you're saving updates or contradicts an existing one — or
+  `memory_add` returns a "may supersede #N" hint — pass `supersedes`, don't
+  leave contradictory entries in memory.
+- Memory can go stale. If it conflicts with what the code actually does, the
+  code wins — fix the memory (`supersedes`) or, if you're not sure which is
+  right, raise it with `questions`.
 - BEFORE reporting a task finished: if you made any decision along the way,
   confirm it is saved (memory_add) — an unsaved decision is lost for the
   next session and for every other tool."""
@@ -143,28 +150,45 @@ _WORKLOG_LINES = """\
 - Before finishing a task or running low on context, update the `handoff`
   (goal / progress / next step) so the next session continues, not restarts.
 - Raise any unresolved concern or conflict with `questions` (add); it stays
-  surfaced until closed. Do not silently drop open questions."""
+  surfaced until closed — close it (`questions` close) the moment it's
+  resolved instead of letting it pile up in every future session."""
 
 _CONSULT_LINES = """\
 - Before a big decision (design, architecture, a plan or diff worth a second
   opinion), fan it out with the `consult` tool: a self-contained question plus
-  the relevant material in `context`. The configured panel answers into
-  `.memguard/consults/`; read the files you need and synthesize yourself — you
-  own the conclusion. Panel and spending are configured by the human in
-  `config.yaml`, never chosen by you. If the tool answers "unavailable",
-  proceed on your own judgment."""
+  the relevant material in `context` — the panel is stateless and sees
+  nothing about this repo beyond what you send it, so don't ask about
+  codebase specifics without supplying them. The configured panel answers
+  into `.memguard/consults/`; read the files you need and synthesize yourself
+  — you own the conclusion.
+- Leave `panel` unset even though the tool accepts it — panel and spending
+  are configured by the human in `config.yaml`, never chosen by you. If the
+  tool answers "unavailable", proceed on your own judgment."""
+
+# Hard-rules framing differs by client: Claude Code and (where registered)
+# Kimi actually run the hooks that enforce rules.yaml, so the instruction can
+# truthfully say "this is enforced independent of you" and warn against
+# bypassing it. Gemini CLI/Antigravity and Cline have no hook layer at all —
+# telling them a hook has their back would be false, so they keep their own
+# "YOU are the enforcement" framing instead (below, unchanged).
+_HARD_RULES_ENFORCED = """\
+Hard rules first: `.memguard/rules.yaml` is enforced by hooks at the code
+level, independent of whether you read this file. If a tool call is blocked:
+do not retry the same call, and do not perform the blocked action through
+another tool instead (e.g. writing a file via bash after Write was
+blocked) — that defeats the hook, not just the instruction."""
 
 CLAUDE_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
 Persistent project memory via MCP tools (`memory_query`, `memory_add`):
+
+{_HARD_RULES_ENFORCED}
 {_MEMORY_USAGE_LINES}
 {_WORKLOG_LINES}
 {_CONSULT_LINES}
 - When compacting the conversation, the summary MUST preserve: the list of
   files modified this session, the exact commands used to build/test, and the
   current goal + next step (mirror them into the `handoff` tool before compaction).
-- Hard rules live in `.memguard/rules.yaml` and are hook-enforced — if a tool call
-  is blocked, adjust the approach instead of retrying the same call.
 {MG_END}"""
 
 GEMINI_MD_BLOCK = f"""{MG_START}
@@ -195,7 +219,10 @@ Persistent project memory via the `memguard` MCP server (`memory_query`,
 
 # AGENTS.md is the standard instructions file read by Kimi Code, Codex, Cursor
 # and others — the block is written for a generic MCP client: tool names are
-# the usual `mcp__memguard__*`, hooks may or may not be registered.
+# the usual `mcp__memguard__*`, hooks may or may not be registered. Kept as a
+# single conditional clause (rather than the unconditional top-of-file "Hard
+# rules" framing CLAUDE.md gets) because this one file serves both hook-backed
+# and hook-less readers at once.
 AGENTS_MD_BLOCK = f"""{MG_START}
 ## MemGuard (memory + rules)
 Persistent project memory via the `memguard` MCP server (`memory_query`,
@@ -208,7 +235,8 @@ Persistent project memory via the `memguard` MCP server (`memory_query`,
   project's absolute root path) with every memguard tool call.
 - Hard rules live in `.memguard/rules.yaml`. Where the memguard hooks are
   registered they are enforced outside the model — a blocked tool call means:
-  adjust the approach, do not retry the same call. Without hooks, read
+  adjust the approach, do not retry the same call, and do not perform the
+  blocked action through another tool instead. Without hooks, read
   `rules.yaml` at session start and treat every enabled rule as a hard
   constraint yourself.
 {MG_END}"""
