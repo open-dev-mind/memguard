@@ -384,6 +384,13 @@ recall:
   skip_max_chars: 40        # ...do tylu znaków (dłuższe traktowane jak realny prompt)
   redundancy_threshold: 0.6 # word-Jaccard: drugi z pary niemal identycznych trafień
                              # (tryb wektorowy) nie wchodzi do budżetu
+  rerank:                   # doprecyzowanie kolejności trafień przez reranker NIM,
+                             # tylko gdy najlepsze trafienie po cosine jest niepewne
+    enabled: true
+    model: nvidia/llama-nemotron-rerank-1b-v2
+    pool: 10                # ile kandydatów po cosine rozważyć przed rerankingiem
+    margin: 0.15             # "strefa niepewności" ponad min_score
+    timeout_s: 3
 session_start:
   enabled: true
   budget_tokens: 250

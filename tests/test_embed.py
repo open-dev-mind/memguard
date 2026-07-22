@@ -117,3 +117,71 @@ def test_embed_passages_cached_provider_unavailable_returns_none(conn):
     result = embed.embed_passages_cached(conn, ["x"], cfg=_cfg("nvidia"),
                                          embed_fn=lambda *a, **k: None)
     assert result is None
+
+
+# --- WP7/K5: reranking -------------------------------------------------------- #
+
+def _rerank_cfg(provider="nvidia", **rerank_overrides):
+    cfg = _cfg(provider)
+    cfg["recall"] = {"rerank": rerank_overrides}
+    return cfg
+
+
+def test_rerank_request_shape_and_restores_input_order(monkeypatch):
+    seen = {}
+
+    def fake_post(url, payload, headers, timeout=30):
+        seen["url"] = url
+        seen["payload"] = payload
+        seen["timeout"] = timeout
+        # server returns pre-sorted by relevance, referencing input index
+        return {"rankings": [{"index": 2, "logit": 5.0}, {"index": 0, "logit": -1.0},
+                             {"index": 1, "logit": -9.0}]}
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(embed, "_http_post_json", fake_post)
+    scores = embed.rerank("q", ["a", "b", "c"], cfg=_rerank_cfg(), timeout=7)
+    assert scores == [-1.0, -9.0, 5.0]  # restored to REQUEST order via index
+    assert seen["payload"]["query"] == {"text": "q"}
+    assert seen["payload"]["passages"] == [{"text": "a"}, {"text": "b"}, {"text": "c"}]
+    assert seen["payload"]["model"] == "nvidia/llama-nemotron-rerank-1b-v2"
+    assert seen["url"] == ("https://ai.api.nvidia.com/v1/retrieval/"
+                           "nvidia/llama-nemotron-rerank-1b-v2/reranking")
+    assert seen["timeout"] == 7
+
+
+def test_rerank_no_nvidia_provider_returns_none():
+    assert embed.rerank("q", ["a"], cfg=_rerank_cfg("none")) is None
+    assert embed.rerank("q", ["a"], cfg=_rerank_cfg("local")) is None
+
+
+def test_rerank_missing_key_raises(monkeypatch):
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    with pytest.raises(embed.EmbedError):
+        embed.rerank("q", ["a"], cfg=_rerank_cfg())
+
+
+def test_rerank_empty_passages_short_circuits():
+    assert embed.rerank("q", [], cfg=_rerank_cfg()) == []
+
+
+def test_rerank_bad_response_raises(monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(embed, "_http_post_json", lambda *a, **k: {"weird": True})
+    with pytest.raises(embed.EmbedError):
+        embed.rerank("q", ["a"], cfg=_rerank_cfg())
+
+
+def test_rerank_custom_model_used_in_url_and_payload(monkeypatch):
+    seen = {}
+
+    def fake_post(url, payload, headers, timeout=30):
+        seen["url"] = url
+        seen["payload"] = payload
+        return {"rankings": [{"index": 0, "logit": 1.0}]}
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-x")
+    monkeypatch.setattr(embed, "_http_post_json", fake_post)
+    embed.rerank("q", ["a"], cfg=_rerank_cfg(model="nvidia/custom-rerank-v9"))
+    assert seen["payload"]["model"] == "nvidia/custom-rerank-v9"
+    assert "nvidia/custom-rerank-v9" in seen["url"]

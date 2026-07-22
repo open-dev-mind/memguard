@@ -21,6 +21,7 @@ from typing import Optional
 
 from memguard import db, memory, report, roi, rules, scopes, verify, worklog
 from memguard.config import load_config
+from memguard.embed import EmbedError, rerank
 from memguard.tokens import count_tokens
 
 EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
@@ -235,6 +236,28 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b)
 
 
+# WP7/K5: capped so a handful of long memories don't blow up the rerank
+# payload/latency - relevance lives mostly in the opening of a memory anyway
+# (same reasoning as memory._EMBED_MAX_CHARS, kept independent since the
+# rerank model's own limits are unrelated to the embedding model's).
+_RERANK_MAX_CHARS = 2000
+
+
+def _rerank_hits(prompt: str, hits: list[dict], *, cfg: dict) -> Optional[list[dict]]:
+    """Re-score *hits* with the NIM reranker; None on any failure - the
+    caller keeps its existing cosine order. Reranking is precision polish,
+    never a hard dependency of recall (fail-open, same as embeddings)."""
+    rc = cfg["recall"].get("rerank", {})
+    try:
+        scores = rerank(prompt, [h["content"][:_RERANK_MAX_CHARS] for h in hits], cfg=cfg,
+                        timeout=float(rc.get("timeout_s", 3)))
+    except EmbedError:
+        return None
+    if scores is None:
+        return None
+    return [h for h, _s in sorted(zip(hits, scores), key=lambda p: p[1], reverse=True)]
+
+
 def recall_block(root: Optional[Path], payload: dict) -> str:
     """Automatic per-prompt recall: the user's prompt is the search query.
 
@@ -264,10 +287,16 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
     mode = str(rc.get("mode", "auto"))
 
     min_score = float(rc.get("min_score", 0.35))
+    rerank_cfg = rc.get("rerank", {})
+    rerank_on = bool(rerank_cfg.get("enabled", True))
+    # WP7/K5: widen the cosine pool when reranking is on, so a reranker has
+    # more than `limit` candidates to actually choose from - narrowing to
+    # `limit` up front would defeat the point.
+    fetch_limit = max(limit, int(rerank_cfg.get("pool", 10))) if rerank_on else limit
     hits: Optional[list[dict]] = None
     is_vector = False
     if mode in ("auto", "vector"):
-        hits = scopes.recall_hits(root, prompt, cfg=cfg, limit=limit,
+        hits = scopes.recall_hits(root, prompt, cfg=cfg, limit=fetch_limit,
                                   min_score=min_score)
         if hits is None and mode == "vector":
             return ""  # explicit vector mode: silence beats junk
@@ -277,6 +306,16 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
                              cfg=cfg, scope="both", touch=False, match_any=True)
     if not hits:
         return ""
+    if is_vector and rerank_on and hits:
+        # Only pay for the rerank round-trip when cosine's own top pick is
+        # weak (the "uncertain zone") - a clearly-strong top hit means cosine
+        # is already trustworthy and reranking would just add latency.
+        margin = float(rerank_cfg.get("margin", 0.15))
+        if hits[0]["score"] < min_score + margin:
+            reranked = _rerank_hits(prompt, hits, cfg=cfg)
+            if reranked is not None:
+                hits = reranked
+    hits = hits[:limit]
 
     session_id = str(payload.get("session_id") or "")
     dedup = bool(session_id) and rc.get("dedup", True)

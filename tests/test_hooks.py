@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from memguard import db, memory, rules
+from memguard import hooks as hooks_mod
 from memguard import scopes as scopes_mod
 from memguard.embed import EmbedError
 from memguard.hooks import handle_hook
@@ -349,6 +350,71 @@ def test_recall_redundancy_threshold_configurable(root, conn, cfg, monkeypatch):
     out = handle_hook("user-prompt-submit",
                       {"cwd": str(root), "prompt": "how does auth work"})[1]
     assert "sessions handling" in out and "cookies handling" in out  # threshold raised: both kept
+
+
+# --- WP7/K5: conditional reranking ------------------------------------------- #
+
+def _seed_uncertain_pair(conn, cfg, root):
+    # both hits land in the default "uncertain zone" (min_score=0.35,
+    # margin=0.15 -> top1 < 0.50): cosine order is JWT(0.4) then cache(0.36)
+    _write_cfg(root, "recall:\n  mode: vector\n")
+    _seed(conn, cfg, "auth uses JWT tokens for sessions", "cache invalidation strategy notes")
+    _set_vec(conn, 1, [0.4, (1 - 0.4 ** 2) ** 0.5])
+    _set_vec(conn, 2, [0.36, (1 - 0.36 ** 2) ** 0.5])
+
+
+def test_rerank_fires_in_uncertain_zone_and_reorders_hits(root, conn, cfg, monkeypatch):
+    _seed_uncertain_pair(conn, cfg, root)
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    # rerank sees hits in cosine order [JWT, cache] - flip it: cache wins
+    monkeypatch.setattr(hooks_mod, "rerank", lambda prompt, passages, **kw: [0.1, 0.9])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about caching and auth"})[1]
+    assert "cache" in out and "JWT" in out
+    assert out.index("cache") < out.index("JWT")  # reranked order, not cosine order
+
+
+def test_rerank_skipped_when_top_hit_is_clearly_strong(root, conn, cfg, monkeypatch):
+    _write_cfg(root, "recall:\n  mode: vector\n")
+    _seed(conn, cfg, "auth uses JWT tokens for sessions")
+    _set_vec(conn, 1, [1.0, 0.0])  # cosine 1.0, far above min_score+margin (0.50)
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    calls = []
+    monkeypatch.setattr(hooks_mod, "rerank",
+                        lambda prompt, passages, **kw: calls.append(1) or [1.0])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about authentication"})[1]
+    assert "JWT" in out
+    assert calls == []  # never invoked - top hit was already trustworthy
+
+
+def test_rerank_failure_falls_back_to_cosine_order(root, conn, cfg, monkeypatch):
+    _seed_uncertain_pair(conn, cfg, root)
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+
+    def _boom(prompt, passages, **kw):
+        raise EmbedError("rerank api down")
+
+    monkeypatch.setattr(hooks_mod, "rerank", _boom)
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about caching and auth"})[1]
+    assert "JWT" in out and "cache" in out
+    assert out.index("JWT") < out.index("cache")  # unchanged cosine order
+
+
+def test_rerank_can_be_disabled(root, conn, cfg, monkeypatch):
+    _write_cfg(root, "recall:\n  mode: vector\n  rerank:\n    enabled: false\n")
+    _seed(conn, cfg, "auth uses JWT tokens for sessions", "cache invalidation strategy notes")
+    _set_vec(conn, 1, [0.4, (1 - 0.4 ** 2) ** 0.5])
+    _set_vec(conn, 2, [0.36, (1 - 0.36 ** 2) ** 0.5])
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    calls = []
+    monkeypatch.setattr(hooks_mod, "rerank",
+                        lambda prompt, passages, **kw: calls.append(1) or [0.1, 0.9])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me about caching and auth"})[1]
+    assert calls == []
+    assert out.index("JWT") < out.index("cache")  # cosine order, rerank never ran
 
 
 def test_auto_mode_falls_back_to_fts_on_embed_failure(root, conn, cfg, monkeypatch):

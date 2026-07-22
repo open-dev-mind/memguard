@@ -22,6 +22,14 @@ from typing import Optional
 from memguard.db import blob_to_vec, vec_to_blob
 
 NIM_URL = "https://integrate.api.nvidia.com/v1/embeddings"
+# Reranking lives on a DIFFERENT NIM host than embeddings (ai.api.nvidia.com,
+# not integrate.api.nvidia.com) - confirmed by probing both live, not assumed.
+# The model id doubles as the URL path segment, e.g. .../nvidia/llama-nemotron-
+# rerank-1b-v2/reranking. The older llama-3.2-nv-rerankqa-1b-v2 (same family as
+# the old embedqa model) is HTTP 410 Gone since 2026-05-18 - same EOL pattern,
+# different model. Default here is its confirmed-working successor.
+RERANK_URL_TMPL = "https://ai.api.nvidia.com/v1/retrieval/{model}/reranking"
+_DEFAULT_RERANK_MODEL = "nvidia/llama-nemotron-rerank-1b-v2"
 _TIMEOUT_S = 30
 
 
@@ -155,3 +163,44 @@ def embed_passages_cached(conn: Optional[sqlite3.Connection], texts: list[str], 
                 (hashes[i], model, vec_to_blob(vec)))
         conn.commit()
     return [cached[h] for h in hashes]
+
+
+def rerank(query: str, passages: list[str], *, cfg: dict,
+          timeout: Optional[float] = None) -> Optional[list[float]]:
+    """Relevance scores (logit, higher = more relevant) for *passages*
+    against *query*, in the SAME order as *passages* (WP7/K5).
+
+    NIM's reranking endpoint returns results pre-sorted with an `index`
+    back-reference into the request's passage list; this restores request
+    order so a caller can zip the scores straight onto its own hit list.
+
+    None when reranking has no NVIDIA backend to run on (provider is
+    "local"/"none" - there is no offline reranker in this project). Raises
+    EmbedError on an actual provider failure, same contract as embed_texts.
+    """
+    if not passages:
+        return []
+    if resolve_provider(cfg) != "nvidia":
+        return None  # rerank is NVIDIA-only; no local/offline equivalent
+    key = os.environ.get("NVIDIA_API_KEY")
+    if not key:
+        raise EmbedError("NVIDIA_API_KEY missing — set it in .env")
+    model = cfg["recall"].get("rerank", {}).get("model", _DEFAULT_RERANK_MODEL)
+    data = _http_post_json(
+        RERANK_URL_TMPL.format(model=model),
+        {
+            "model": model,
+            "query": {"text": query},
+            "passages": [{"text": p} for p in passages],
+            "truncate": "END",
+        },
+        {"Authorization": f"Bearer {key}"},
+        timeout=_TIMEOUT_S if timeout is None else timeout,
+    )
+    try:
+        scores = [0.0] * len(passages)
+        for r in data["rankings"]:
+            scores[int(r["index"])] = float(r["logit"])
+        return scores
+    except (KeyError, TypeError, IndexError, ValueError) as exc:
+        raise EmbedError(f"unexpected reranking response: {exc}") from exc

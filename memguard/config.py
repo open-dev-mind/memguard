@@ -49,6 +49,17 @@ DEFAULTS: dict[str, Any] = {
         "redundancy_threshold": 0.6,  # WP7/K3: word-Jaccard above this between
                                       # two kept hits means "same fact" - drop
                                       # the second rather than spend budget on it
+        "rerank": {
+            # WP7/K5: widen the cosine candidate pool and let a reranker pick
+            # the true top *limit* from it, but only when cosine's own top hit
+            # is weak enough to be untrustworthy (score < min_score + margin) -
+            # a clearly-strong top hit skips the extra API round-trip entirely.
+            "enabled": True,
+            "model": "nvidia/llama-nemotron-rerank-1b-v2",
+            "pool": 10,       # cosine candidates considered before reranking
+            "margin": 0.15,   # "uncertain zone" width above min_score
+            "timeout_s": 3,
+        },
     },
     "session_start": {
         # SessionStart hook: micro-index instead of injecting everything.
