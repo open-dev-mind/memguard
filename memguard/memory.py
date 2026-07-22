@@ -155,25 +155,39 @@ def add_memory(
             warn(f"{len(content) - _EMBED_MAX_CHARS} char(s) past the "
                 f"{_EMBED_MAX_CHARS}-char embedding limit won't be vector-searchable "
                 f"(still full-text searchable) - consider splitting into separate facts")
-    if vec is not None and supersedes is None:
-        near = _nearest_active(conn, vec, project=project)
-        if near is not None:
-            row, score = near
-            if score >= noop_threshold:
-                if on_noop:
-                    on_noop(row, score)
-                return int(row["id"]), True
-            if on_near is not None and score >= supersede_threshold:
-                on_near(row, score)
-    cur = conn.execute(
-        "INSERT INTO memories (type, content, project, tags, embedding, "
-        "source_tool, session, supersedes_id, anchor) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mtype, content.strip(), project, _tags_to_json(tags),
-         vec_to_blob(vec) if vec else None,
-         source_tool, session, supersedes, anchor),
-    )
-    conn.commit()
+    # worktree deferral (c) from memory #39: BEGIN IMMEDIATE closes a TOCTOU
+    # race between the near-duplicate SELECT and the INSERT below. Deferred
+    # (the sqlite3 default) lets a SELECT run and auto-commit with no lock
+    # held, so two concurrent writers (two AI CLI sessions, or agents in
+    # different worktrees sharing this store) can each see "no duplicate" and
+    # both insert. IMMEDIATE takes the write lock before the SELECT, so a
+    # second writer blocks until the first's whole check-then-insert commits
+    # and then correctly sees it.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if vec is not None and supersedes is None:
+            near = _nearest_active(conn, vec, project=project)
+            if near is not None:
+                row, score = near
+                if score >= noop_threshold:
+                    if on_noop:
+                        on_noop(row, score)
+                    conn.commit()
+                    return int(row["id"]), True
+                if on_near is not None and score >= supersede_threshold:
+                    on_near(row, score)
+        cur = conn.execute(
+            "INSERT INTO memories (type, content, project, tags, embedding, "
+            "source_tool, session, supersedes_id, anchor) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mtype, content.strip(), project, _tags_to_json(tags),
+             vec_to_blob(vec) if vec else None,
+             source_tool, session, supersedes, anchor),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return int(cur.lastrowid), vec is not None
 
 

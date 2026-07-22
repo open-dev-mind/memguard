@@ -25,6 +25,61 @@ def test_add_rejects_empty(conn, cfg):
         _add(conn, "   ", cfg=cfg)
 
 
+def test_concurrent_add_memory_does_not_duplicate_past_dedup(root, monkeypatch):
+    """worktree deferral (c) from #39: BEGIN IMMEDIATE must close the TOCTOU
+    race between the near-duplicate check and the insert. Two independent
+    connections to the SAME file (simulating two AI CLI sessions / worktree
+    agents) race to save near-identical content; without the fix, a small
+    delay inside the dedup check reliably lets both see "no duplicate"."""
+    import threading
+    import time
+
+    from memguard import db as db_mod
+
+    path = root / db_mod.DIR_NAME / db_mod.DB_NAME
+    db_mod.connect(path).close()  # ensure the file + schema exist before threads race
+    cfg = {"embedding": {"provider": "local"}}
+    monkeypatch.setattr(memory, "embed_texts", lambda texts, **kw: [[1.0, 0.0] for _ in texts])
+
+    orig_nearest = memory._nearest_active
+
+    def slow_nearest_active(conn, vec, **kw):
+        result = orig_nearest(conn, vec, **kw)
+        time.sleep(0.15)  # widen the window a broken implementation would race in
+        return result
+
+    monkeypatch.setattr(memory, "_nearest_active", slow_nearest_active)
+
+    errors: list[Exception] = []
+
+    def worker():
+        # sqlite3 connections are not cross-thread safe - each worker opens its
+        # own, matching the real scenario of two separate AI CLI processes.
+        try:
+            conn = db_mod.connect(path)
+            try:
+                memory.add_memory(conn, "the exact same concurrent fact", "decision", cfg=cfg)
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 - surfaced via errors list below
+            errors.append(exc)
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert not errors, errors
+    conn = db_mod.connect(path)
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM memories WHERE content = ?",
+        ("the exact same concurrent fact",)).fetchone()["n"]
+    conn.close()
+    assert count == 1
+
+
 def test_search_type_filter(conn, cfg):
     _add(conn, "endpoint convention returns json", "convention", cfg)
     _add(conn, "endpoint decision uses fastapi", "decision", cfg)
