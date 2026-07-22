@@ -148,6 +148,13 @@ def add_memory(
         except EmbedError as exc:
             if warn:
                 warn(f"embedding skipped ({exc}); stored without vector")
+        if vec is not None and warn and len(content) > _EMBED_MAX_CHARS:
+            # bench #51: 44% of this project's real writes exceeded this quietly -
+            # the tail becomes invisible to vector search with no signal to the
+            # writer. Full text is still stored and stays FTS-searchable.
+            warn(f"{len(content) - _EMBED_MAX_CHARS} char(s) past the "
+                f"{_EMBED_MAX_CHARS}-char embedding limit won't be vector-searchable "
+                f"(still full-text searchable) - consider splitting into separate facts")
     if vec is not None and supersedes is None:
         near = _nearest_active(conn, vec, project=project)
         if near is not None:

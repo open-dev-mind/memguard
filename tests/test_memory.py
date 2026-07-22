@@ -239,3 +239,24 @@ def test_embedding_input_is_truncated_for_long_memories(conn, monkeypatch):
     updated, total = memory.reembed(conn, cfg={"embedding": {"provider": "local"}})
     assert updated == total == 1
     assert all(len(t) <= memory_mod._EMBED_MAX_CHARS for t in seen)
+
+
+def test_warns_when_content_exceeds_embedding_limit(conn, monkeypatch):
+    from memguard import memory as memory_mod
+    monkeypatch.setattr(memory_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    warnings = []
+    long_content = "decyzja architektoniczna " + "szczegol " * 400
+    assert len(long_content) > memory_mod._EMBED_MAX_CHARS
+    memory.add_memory(conn, long_content, "decision",
+                      cfg={"embedding": {"provider": "local"}}, warn=warnings.append)
+    assert len(warnings) == 1
+    assert "embedding limit" in warnings[0] and "splitting" in warnings[0]
+
+
+def test_no_truncation_warning_for_short_content(conn, monkeypatch):
+    from memguard import memory as memory_mod
+    monkeypatch.setattr(memory_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    warnings = []
+    memory.add_memory(conn, "short fact", "decision",
+                      cfg={"embedding": {"provider": "local"}}, warn=warnings.append)
+    assert warnings == []

@@ -210,6 +210,17 @@ def test_memory_add_noop_reports_existing_id(root, conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) AS n FROM memories").fetchone()["n"] == 1
 
 
+def test_memory_add_warns_when_content_exceeds_embedding_limit(root, conn, monkeypatch):
+    from memguard import memory as mem_mod
+    monkeypatch.setattr(mem_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    cfg = {"embedding": {"provider": "local"}}
+    long_content = "decyzja architektoniczna " + "szczegol " * 400
+    resp = mcp._dispatch_tool("memory_add", {"content": long_content}, conn, cfg=cfg)
+    text = resp["content"][0]["text"]
+    assert "Saved memory #" in text
+    assert "embedding limit" in text and "splitting" in text
+
+
 def test_serve_roundtrips_utf8_despite_legacy_locale_stdio(tmp_path):
     """Windows decodes stdio in the console codepage (cp1250 on Polish
     systems) unless serve forces UTF-8 — Polish payloads were stored mangled
