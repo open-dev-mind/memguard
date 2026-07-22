@@ -56,6 +56,39 @@ def test_gc_preview_default(root):
     assert "nothing to prune" in r.output
 
 
+def test_gc_zero_roi_flags_dead_memory_regardless_of_age(root):
+    from memguard import db as db_mod
+
+    _invoke(["add", "fresh but never-consumed memory", "--no-embed"])
+    conn = db_mod.connect(root / ".memguard" / "memory.db")
+    for i in range(3):
+        conn.execute(
+            "INSERT INTO recall_roi (session_id, scope, memory_id, injected, used, tokens) "
+            "VALUES (?, 'project', 1, 1, 0, 20)", (f"s{i}",))
+    conn.commit()
+    conn.close()
+    # fresh -> age criterion alone would not flag it
+    r = _invoke(["gc", "--older-than", "90d"])
+    assert "nothing to prune" in r.output
+    r = _invoke(["gc", "--older-than", "90d", "--zero-roi", "--min-injections", "3"])
+    assert "#1" in r.output and "[zero-roi]" in r.output
+    r = _invoke(["gc", "--older-than", "90d", "--zero-roi", "--min-injections", "3", "--commit"])
+    assert "deleted 1" in r.output
+
+
+def test_gc_zero_roi_off_by_default(root):
+    from memguard import db as db_mod
+
+    _invoke(["add", "fresh but never-consumed memory", "--no-embed"])
+    conn = db_mod.connect(root / ".memguard" / "memory.db")
+    conn.execute("INSERT INTO recall_roi (session_id, scope, memory_id, injected, used, tokens) "
+                "VALUES ('s0', 'project', 1, 1, 0, 20)")
+    conn.commit()
+    conn.close()
+    r = _invoke(["gc", "--older-than", "90d"])
+    assert "nothing to prune" in r.output
+
+
 def test_hook_command_exit_codes(root):
     _invoke(["init", str(root)])
     payload = json.dumps({"tool_name": "Edit", "cwd": str(root),

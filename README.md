@@ -238,6 +238,7 @@ memguard similar --min-score=0.7                            # kandydaci do ręcz
 memguard bench benchmarks/recall.yaml                       # zmierz jakość recallu (hit-rate, MRR)
 memguard gc --older-than=90d                                # podgląd staroci
 memguard gc --older-than=90d --commit                       # …i kasacja
+memguard gc --zero-roi                                      # + wpisy wstrzykiwane wielokrotnie, nigdy nieużyte (patrz `memguard roi`)
 ```
 
 Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `pattern` · `preference`.

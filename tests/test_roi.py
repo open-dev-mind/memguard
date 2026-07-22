@@ -150,6 +150,29 @@ def test_zero_roi_needs_min_injections_and_no_use(conn):
     assert roi.zero_roi(conn, 3) == {("project", 1)}
 
 
+def test_zero_roi_memories_returns_full_rows_for_dead_ids(conn, cfg):
+    mem.add_memory(conn, "the wasted entry about caching layers", cfg=cfg, embed=False)
+    mem.add_memory(conn, "the useful entry about auth flows", cfg=cfg, embed=False)
+    _seed_roi(conn, 1, 3, used=0)   # dead
+    _seed_roi(conn, 2, 3, used=2)   # alive
+    rows = roi.zero_roi_memories(conn, 3)
+    assert [r["id"] for r in rows] == [1]
+    assert "caching layers" in rows[0]["content"]
+
+
+def test_zero_roi_memories_empty_when_nothing_dead(conn, cfg):
+    mem.add_memory(conn, "a fine entry", cfg=cfg, embed=False)
+    _seed_roi(conn, 1, 3, used=1)
+    assert roi.zero_roi_memories(conn, 3) == []
+
+
+def test_zero_roi_memories_filters_by_scope(conn, cfg):
+    mem.add_memory(conn, "project-scope dead entry", cfg=cfg, embed=False)
+    _seed_roi(conn, 1, 3, used=0, scope="user")
+    assert roi.zero_roi_memories(conn, 3, scope="project") == []
+    assert [r["id"] for r in roi.zero_roi_memories(conn, 3, scope="user")] == [1]
+
+
 def test_format_summary_lists_dead_and_used(conn, cfg):
     mem.add_memory(conn, "the wasted entry about caching layers", cfg=cfg, embed=False)
     mem.add_memory(conn, "the useful entry about auth flows", cfg=cfg, embed=False)

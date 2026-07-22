@@ -435,9 +435,14 @@ def reembed(do_all) -> None:
 
 @cli.command()
 @click.option("--older-than", "older", default="90d", help="Age like 90d / 12w / 6m.")
+@click.option("--zero-roi", "zero_roi", is_flag=True,
+              help="Also flag memories injected roi.min_injections+ times and never used "
+                   "(see `memguard roi`), regardless of age.")
+@click.option("--min-injections", "min_injections", type=int, default=None,
+              help="Override roi.min_injections for --zero-roi (default: config value).")
 @click.option("--commit", "do_delete", is_flag=True, help="Actually delete (default: preview).")
-def gc(older, do_delete) -> None:
-    """Prune old, never-recalled memories (preview by default)."""
+def gc(older, zero_roi, min_injections, do_delete) -> None:
+    """Prune old or zero-ROI memories (preview by default)."""
     import re as _re
 
     m = _re.match(r"^\s*(\d+)\s*([dwm])\s*$", older, _re.IGNORECASE)
@@ -445,14 +450,30 @@ def gc(older, do_delete) -> None:
         raise click.BadParameter(f"invalid age '{older}' (use e.g. 90d, 2w, 6m)")
     days = int(m.group(1)) * {"d": 1, "w": 7, "m": 30}[m.group(2).lower()]
     conn = _project_conn()
-    rows = mem.gc_candidates(conn, days)
-    if not rows:
+    reasons: dict[int, list[str]] = {}
+    for r in mem.gc_candidates(conn, days):
+        reasons.setdefault(r["id"], []).append("age")
+    if zero_roi:
+        from memguard import roi as roi_mod  # noqa: PLC0415
+
+        threshold = (min_injections if min_injections is not None
+                    else int(load_config()["roi"].get("min_injections", 3)))
+        for r in roi_mod.zero_roi_memories(conn, threshold):
+            reasons.setdefault(r["id"], []).append("zero-roi")
+    if not reasons:
         click.echo("nothing to prune")
         return
-    for r in rows:
-        click.echo(f"#{r['id']:<4} [{r['type']}] " + " ".join(r["content"].split())[:90])
+    ids = sorted(reasons)
+    placeholders = ",".join("?" * len(ids))
+    rows = {r["id"]: r for r in
+           conn.execute(f"SELECT * FROM memories WHERE id IN ({placeholders})", ids)}
+    for mid in ids:
+        r = rows[mid]
+        why = "+".join(reasons[mid])
+        click.echo(f"#{r['id']:<4} [{why}] [{r['type']}] "
+                   + " ".join(r["content"].split())[:80])
     if do_delete:
-        n = mem.gc_delete(conn, [r["id"] for r in rows])
+        n = mem.gc_delete(conn, ids)
         click.echo(f"deleted {n}")
     else:
         click.echo(f"{len(rows)} candidate(s) — add --commit to delete")

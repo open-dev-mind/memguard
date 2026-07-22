@@ -300,6 +300,23 @@ def zero_roi(conn: sqlite3.Connection, min_injections: int) -> set[tuple[str, in
         "HAVING SUM(injected) >= ? AND MAX(used) = 0", (min_injections,))}
 
 
+def zero_roi_memories(conn: sqlite3.Connection, min_injections: int,
+                      *, scope: str = "project") -> list[sqlite3.Row]:
+    """Full memory rows for zero_roi() ids in *scope* (WP: ROI auto-archival,
+    memory #27 priority 2). Genuine dead weight - repeatedly injected, never
+    consumed - as opposed to `memory.gc_candidates`' age/access_count check,
+    which access_count alone cannot see: a memory re-injected every session
+    keeps bumping access_count even if the agent never actually used it, so
+    it never ages out under the plain access-based check.
+    """
+    dead_ids = [mid for s, mid in zero_roi(conn, min_injections) if s == scope]
+    if not dead_ids:
+        return []
+    marks = ",".join("?" * len(dead_ids))
+    return conn.execute(
+        f"SELECT * FROM memories WHERE id IN ({marks}) ORDER BY id", dead_ids).fetchall()
+
+
 def summary_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT scope, memory_id, COUNT(*) AS sessions, SUM(injected) AS injected, "
