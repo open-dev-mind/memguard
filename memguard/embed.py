@@ -11,11 +11,15 @@ NIM specifics learned the hard way: the embeddings endpoint validates
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import sqlite3
 import urllib.error
 import urllib.request
 from typing import Optional
+
+from memguard.db import blob_to_vec, vec_to_blob
 
 NIM_URL = "https://integrate.api.nvidia.com/v1/embeddings"
 _TIMEOUT_S = 30
@@ -103,3 +107,51 @@ def embed_texts(texts: list[str], *, input_type: str = "query",
         return [[float(x) for x in item["embedding"]] for item in data["data"]]
     except (KeyError, TypeError) as exc:
         raise EmbedError(f"unexpected embeddings response: {exc}") from exc
+
+
+def _content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def embed_passages_cached(conn: Optional[sqlite3.Connection], texts: list[str], *,
+                          cfg: dict, embed_fn=None) -> Optional[list[list[float]]]:
+    """embed_texts(..., input_type="passage"), but content already embedded
+    before (same text, same model) is served from embedding_cache instead of
+    hitting the API again (WP7/D1). *conn* is None-safe (falls back to a
+    plain embed call) so callers without a store still work.
+
+    *embed_fn* lets a caller pass its OWN module-local `embed_texts` name
+    (default: this module's) so tests that monkeypatch e.g. `memory.embed_texts`
+    still take effect here instead of silently hitting the real one.
+
+    Query embeds (recall's per-prompt search) deliberately do NOT go through
+    this: a user prompt essentially never repeats verbatim, so caching it
+    would only add DB round-trips for a cache that never hits.
+    """
+    if not texts:
+        return []
+    fn = embed_fn if embed_fn is not None else embed_texts
+    if conn is None:
+        return fn(texts, input_type="passage", cfg=cfg)
+    model = cfg["embedding"].get("model", "nvidia/nv-embedqa-e5-v5")
+    hashes = [_content_hash(t) for t in texts]
+    cached: dict[str, list[float]] = {}
+    placeholders = ",".join("?" * len(hashes))
+    rows = conn.execute(
+        f"SELECT hash, embedding FROM embedding_cache WHERE model = ? "
+        f"AND hash IN ({placeholders})", [model, *hashes])
+    for r in rows:
+        cached[r["hash"]] = blob_to_vec(r["embedding"])
+    missing = [i for i, h in enumerate(hashes) if h not in cached]
+    if missing:
+        fresh = fn([texts[i] for i in missing], input_type="passage", cfg=cfg)
+        if fresh is None:
+            return None  # provider unavailable - same degradation as embed_texts
+        for i, vec in zip(missing, fresh):
+            cached[hashes[i]] = vec
+            conn.execute(
+                "INSERT INTO embedding_cache (hash, model, embedding) VALUES (?, ?, ?) "
+                "ON CONFLICT(hash, model) DO NOTHING",
+                (hashes[i], model, vec_to_blob(vec)))
+        conn.commit()
+    return [cached[h] for h in hashes]

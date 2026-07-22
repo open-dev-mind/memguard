@@ -162,6 +162,20 @@ CREATE TABLE IF NOT EXISTS session_watermark (
     worklog_hash      TEXT,
     updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- WP7/D1: content-hash embedding cache. Keyed by (hash, model) so switching
+-- embedding models naturally invalidates it (different vector space) instead
+-- of needing an explicit purge. Saves the NIM call/latency for content that
+-- was already embedded verbatim before (retried writes, capture candidates
+-- that duplicate an existing memory, reembed runs touching repeated text) -
+-- context tokens are unaffected, this is pure API-call/latency hygiene.
+CREATE TABLE IF NOT EXISTS embedding_cache (
+    hash        TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    embedding   BLOB NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (hash, model)
+);
 """
 
 

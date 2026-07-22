@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 from memguard.config import load_config
-from memguard.embed import EmbedError, embed_texts
+from memguard.embed import EmbedError, embed_passages_cached, embed_texts
 from memguard.memory import _nearest_active
 from memguard.roi import transcript_dir
 
@@ -100,8 +100,8 @@ def _drop_known_by_vector(conn, pending: list[tuple[str, Optional[str], str]],
     memory — paraphrases word overlap cannot catch. Best-effort: with no
     provider (or a failing one) the Jaccard-only result stands."""
     try:
-        vecs = embed_texts([sent for sent, _s, _f in pending],
-                           input_type="passage", cfg=cfg)
+        vecs = embed_passages_cached(conn, [sent for sent, _s, _f in pending], cfg=cfg,
+                                     embed_fn=embed_texts)
     except EmbedError:
         return pending
     if not vecs:

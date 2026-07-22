@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 from memguard.config import load_config
 from memguard.db import blob_to_vec, cosine, vec_to_blob
-from memguard.embed import EmbedError, embed_texts
+from memguard.embed import EmbedError, embed_passages_cached, embed_texts
 from memguard.tokens import count_tokens
 
 MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "pattern", "preference"]
@@ -142,7 +142,8 @@ def add_memory(
     vec = None
     if embed:
         try:
-            vecs = embed_texts([_passage(content)], input_type="passage", cfg=cfg)
+            vecs = embed_passages_cached(conn, [_passage(content)], cfg=cfg,
+                                         embed_fn=embed_texts)
             vec = vecs[0] if vecs else None
         except EmbedError as exc:
             if warn:
@@ -459,8 +460,8 @@ def reembed(
     updated = 0
     for i in range(0, len(rows), batch_size):
         chunk = rows[i:i + batch_size]
-        vecs = embed_texts([_passage(r["content"]) for r in chunk],
-                           input_type="passage", cfg=cfg)
+        vecs = embed_passages_cached(conn, [_passage(r["content"]) for r in chunk], cfg=cfg,
+                                     embed_fn=embed_texts)
         if vecs is None:  # provider resolved to none
             break
         conn.executemany(
