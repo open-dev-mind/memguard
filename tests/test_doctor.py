@@ -238,9 +238,9 @@ def test_capability_matrix_full_tier_when_wired(root, tmp_path):
     matrix = doctor.capability_matrix(checks)
     assert "Claude Code" in matrix and "full: rule enforcement" in matrix
     assert "Kimi Code" in matrix
-    gemini_line = next(l for l in matrix.splitlines() if "Gemini" in l)
+    gemini_line = next(ln for ln in matrix.splitlines() if "Gemini" in ln)
     assert "index only" in gemini_line
-    cline_line = next(l for l in matrix.splitlines() if "Cline" in l)
+    cline_line = next(ln for ln in matrix.splitlines() if "Cline" in ln)
     assert "index only" in cline_line or "not detected" in cline_line
 
 
@@ -255,13 +255,13 @@ def test_capability_matrix_degrades_when_hooks_broken():
     ]
     matrix = doctor.capability_matrix(checks)
     lines = matrix.splitlines()
-    claude_line = next(l for l in lines if "Claude Code" in l)
+    claude_line = next(ln for ln in lines if "Claude Code" in ln)
     assert "index only" in claude_line and "hooks not working" in claude_line
-    kimi_line = next(l for l in lines if "Kimi Code" in l)
+    kimi_line = next(ln for ln in lines if "Kimi Code" in ln)
     assert "not detected" in kimi_line
-    gemini_line = next(l for l in lines if "Gemini" in l)
+    gemini_line = next(ln for ln in lines if "Gemini" in ln)
     assert "index only" in gemini_line
-    cline_line = next(l for l in lines if "Cline" in l)
+    cline_line = next(ln for ln in lines if "Cline" in ln)
     assert "not detected" in cline_line
 
 
