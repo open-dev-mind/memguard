@@ -234,6 +234,7 @@ memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
 memguard roi                                                # ROI recallu: co wstrzyknięte vs realnie użyte
+memguard similar --min-score=0.7                            # kandydaci do ręcznego supersede (nic nie scala automatycznie)
 memguard bench benchmarks/recall.yaml                       # zmierz jakość recallu (hit-rate, MRR)
 memguard gc --older-than=90d                                # podgląd staroci
 memguard gc --older-than=90d --commit                       # …i kasacja

@@ -3,6 +3,7 @@
 Subcommands:
   init     — wire memory + rules into a project (idempotent)
   add / search / context / stats / reembed / gc — work with memory by hand
+  similar  — read-only diagnostic: candidate pairs worth a manual supersede
   consult  — fan a question out to the configured model panel
   models   — list free models usable in consult panels
   serve    — run the MCP server (stdio) for AI CLIs
@@ -388,6 +389,26 @@ def report() -> None:
     conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     user_conn = db.connect(db.user_db_path()) if db.user_db_path().exists() else None
     click.echo(report_mod.build_report(conn, root, user_conn=user_conn))
+
+
+@cli.command()
+@click.option("--min-score", default=0.7, show_default=True,
+              help="Lower cosine bound (below this, treat as unrelated).")
+@click.option("--max-score", default=0.90, show_default=True,
+              help="Upper cosine bound (at/above this, write-time dedup already flagged it).")
+@click.option("--limit", default=20, show_default=True, help="Max pairs to show.")
+def similar(min_score, max_score, limit) -> None:
+    """Diagnostic: memory pairs worth a manual look for `supersede`.
+
+    Read-only - suggests, never merges or writes anything. Most "related"
+    pairs turn out to be legitimate cause/effect or complementary facts, not
+    duplicates - see memory #49 for why automatic clustering was rejected.
+    """
+    from memguard import similarity  # noqa: PLC0415
+
+    conn = _project_conn()
+    pairs = similarity.find_pairs(conn, min_score=min_score, max_score=max_score, limit=limit)
+    click.echo(similarity.format_pairs(pairs))
 
 
 @cli.command()

@@ -126,6 +126,7 @@ def test_show_command(root):
     ["search", "auth", "--mode=fts", "--scope=project"],
     ["report"],
     ["roi"],
+    ["similar"],
 ])
 def test_project_commands_refuse_without_project(tmp_path, monkeypatch, args):
     monkeypatch.delenv("MEMGUARD_ROOT", raising=False)
@@ -228,3 +229,28 @@ def test_review_reject_all(root):
     conn.close()
     r = _invoke(["review", "--reject-all"])
     assert r.exit_code == 0 and "rejected 2" in r.output and "no open candidates" in r.output
+
+
+def test_similar_reports_no_pairs_on_empty_memory(root):
+    r = _invoke(["similar"])
+    assert r.exit_code == 0 and "No candidate pairs" in r.output
+
+
+def test_similar_surfaces_candidate_pair(root):
+    from memguard import db as db_mod
+    from memguard import memory as mem_mod
+    conn = db_mod.connect(root / ".memguard" / "memory.db")
+    a, _ = mem_mod.add_memory(conn, "auth uses JWT tokens", "decision",
+                              cfg={"embedding": {"provider": "none"}}, embed=False)
+    b, _ = mem_mod.add_memory(conn, "auth via JWT sessions", "decision",
+                              cfg={"embedding": {"provider": "none"}}, embed=False)
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (db_mod.vec_to_blob([1.0, 0.0]), a))
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (db_mod.vec_to_blob([0.8, 0.6]), b))
+    conn.commit()
+    conn.close()
+    r = _invoke(["similar", "--min-score", "0.7", "--max-score", "0.9"])
+    assert r.exit_code == 0
+    assert f"#{a}" in r.output and f"#{b}" in r.output
+    assert "memguard supersede" in r.output
