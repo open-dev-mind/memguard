@@ -5,6 +5,7 @@ skipped (probe=False) unless a test drives the provider explicitly."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from click.testing import CliRunner
 
@@ -227,3 +228,51 @@ def test_hook_latency_measured_and_ok(root, tmp_path, monkeypatch):
 def test_hook_latency_skipped_without_probe(root, tmp_path):
     r, _home = _wired(root)
     assert doctor._check_hook_latency(r, probe=False).status == doctor.SKIP
+
+
+# --- capability matrix (memory #25) ----------------------------------------- #
+
+def test_capability_matrix_full_tier_when_wired(root, tmp_path):
+    r, home = _wired(root)
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    matrix = doctor.capability_matrix(checks)
+    assert "Claude Code" in matrix and "full: rule enforcement" in matrix
+    assert "Kimi Code" in matrix
+    gemini_line = next(l for l in matrix.splitlines() if "Gemini" in l)
+    assert "index only" in gemini_line
+    cline_line = next(l for l in matrix.splitlines() if "Cline" in l)
+    assert "index only" in cline_line or "not detected" in cline_line
+
+
+def test_capability_matrix_degrades_when_hooks_broken():
+    checks = [
+        doctor.Check("claude mcp", doctor.OK, "ok"),
+        doctor.Check("claude hooks", doctor.FAIL, "missing"),
+        doctor.Check("kimi mcp", doctor.SKIP, "not detected"),
+        doctor.Check("kimi hooks", doctor.SKIP, "not detected"),
+        doctor.Check("gemini mcp", doctor.OK, "ok"),
+        doctor.Check("cline mcp", doctor.SKIP, "not detected"),
+    ]
+    matrix = doctor.capability_matrix(checks)
+    lines = matrix.splitlines()
+    claude_line = next(l for l in lines if "Claude Code" in l)
+    assert "index only" in claude_line and "hooks not working" in claude_line
+    kimi_line = next(l for l in lines if "Kimi Code" in l)
+    assert "not detected" in kimi_line
+    gemini_line = next(l for l in lines if "Gemini" in l)
+    assert "index only" in gemini_line
+    cline_line = next(l for l in lines if "Cline" in l)
+    assert "not detected" in cline_line
+
+
+def test_doctor_cli_prints_capability_matrix(root):
+    r, _home = _wired(root)
+    result = CliRunner().invoke(cli, ["doctor", "--no-probe"])
+    assert "Capability matrix" in result.output and "Claude Code" in result.output
+
+
+def test_init_cli_prints_capability_matrix(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fake-home")
+    result = CliRunner().invoke(cli, ["init", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "Capability matrix" in result.output

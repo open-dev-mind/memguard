@@ -402,6 +402,56 @@ def _check_user_store() -> Check:
                  f"{st['total']} memories in ~/.memguard ({st['embedded']} embedded)")
 
 
+# WP: capability matrix (memory #25) - the architecture wires a different
+# guarantee tier per client (hook-enforced rules + automatic recall, vs. MCP
+# tools the model must remember to call itself); this makes that explicit
+# instead of letting a client silently degrade to less than the user assumes.
+# (client label, mcp check name, hook check name or None, description when full)
+_CAPABILITY_ROWS = [
+    ("Claude Code", "claude mcp", "claude hooks",
+     "full: rule enforcement + automatic recall"),
+    ("Kimi Code", "kimi mcp", "kimi hooks",
+     "full: rule enforcement + automatic recall "
+     "(session-start rides the first prompt, not a native hook)"),
+    ("Gemini CLI / Antigravity", "gemini mcp", None,
+     "index only: no hook layer for this client - rules.yaml is self-enforced, "
+     "recall is manual memory_query"),
+    ("Cline", "cline mcp", None,
+     "index only: no hook layer for this client - rules.yaml is self-enforced, "
+     "recall is manual memory_query"),
+]
+
+
+def capability_matrix(checks: list[Check]) -> str:
+    """Per-client guarantee tier, derived from the SAME check results `doctor`
+    already computed - never re-probes, never claims a status the checks
+    above don't already show. Absence of a hook layer for Gemini/Antigravity/
+    Cline is an architectural fact (see bootstrap.py), not a misconfiguration -
+    it's reported the same way regardless of how well-registered the MCP side is.
+    """
+    by_name = {c.name: c for c in checks}
+    width = max(len(row[0]) for row in _CAPABILITY_ROWS)
+    lines = ["Capability matrix (what each client actually gets):"]
+    for client, mcp_name, hook_name, full_desc in _CAPABILITY_ROWS:
+        mcp = by_name.get(mcp_name)
+        if mcp is None or mcp.status == SKIP:
+            desc = "not detected on this machine"
+        elif mcp.status != OK:
+            desc = f"MCP not registered - run `memguard doctor --fix` ({mcp_name}: {mcp.status})"
+        elif hook_name is None:
+            desc = full_desc
+        else:
+            hook = by_name.get(hook_name)
+            if hook is not None and hook.status == OK:
+                desc = full_desc
+            else:
+                status = hook.status if hook else "?"
+                desc = (f"index only - hooks not working ({hook_name}: {status}), "
+                       "run `memguard doctor --fix`")
+        lines.append(f"  {client.ljust(width)}  {desc}")
+    return "\n".join(lines)
+
+
 def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list[Check]:
     """Every diagnostic in fixed order. Opens (and closes) the DB internally."""
     checks = [_check_config(root), _check_env_key(cfg, probe=probe)]

@@ -452,6 +452,13 @@ walidację `rules.yaml`. Wynik to tabela OK/WARN/FAIL + kod wyjścia (1 przy FAI
 `memguard doctor --fix` naprawia rejestracje MCP/hooków (te scalane przez
 `init`); `--no-probe` pomija wywołanie sieciowe.
 
+**Macierz zdolności.** `doctor` i `init` kończą "macierzą zdolności" — jawnie
+pokazują, który klient (Claude Code, Kimi Code, Gemini CLI/Antigravity, Cline)
+dostaje pełne egzekwowanie reguł + automatyczny recall (hooki), a który tylko
+narzędzia MCP do ręcznego wywołania (bez warstwy hooków — `rules.yaml`
+samo-egzekwowane przez model, `memory_query` trzeba wołać samemu). Wyliczana
+z tych samych wyników co powyższa tabela — nie zgaduje, nie nadpisuje FAIL/WARN.
+
 **Agent nie widzi narzędzi `memory_*`.**
 Zrestartuj sesję CLI w folderze projektu (MCP ładuje się na starcie). W Claude Code
 sprawdź `/mcp` — serwer `memguard` ma być na liście. Upewnij się, że `python -m memguard --version`

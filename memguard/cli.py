@@ -51,6 +51,14 @@ def init(target: str, style: str | None) -> None:
     except db.WorktreeError as exc:
         raise click.ClickException(str(exc)) from exc
 
+    from memguard import doctor as doc  # noqa: PLC0415
+
+    root = db.find_root(Path(target))
+    if root is not None:
+        click.echo("")
+        checks = doc.run_checks(root, Path.home(), load_config(), probe=False)
+        click.echo(doc.capability_matrix(checks))
+
 
 def _project_root() -> Path:
     """Project root for project-scope commands — or a readable error.
@@ -105,6 +113,8 @@ def doctor(do_fix: bool, no_probe: bool) -> None:
                f"{sum(c.status == 'ok' for c in checks)} ok")
     if fails and not do_fix and any(c.fixable for c in fails):
         click.echo("Some failures are auto-fixable: rerun `memguard doctor --fix`.")
+    click.echo("")
+    click.echo(doc.capability_matrix(checks))
     if fails:
         raise SystemExit(1)
 
