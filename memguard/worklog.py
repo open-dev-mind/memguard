@@ -152,3 +152,29 @@ def render_block(conn: sqlite3.Connection, *, project: Optional[str] = None,
         return ""
     lines.append("</memguard-worklog>")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# WP7/K1: per-client SessionStart watermark (delta injection)
+# --------------------------------------------------------------------------- #
+
+def get_watermark(conn: sqlite3.Connection, client: str) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM session_watermark WHERE client = ?", (client,)).fetchone()
+
+
+def set_watermark(conn: sqlite3.Connection, client: str, *,
+                  last_memory_id: Optional[int] = None,
+                  worklog_hash: Optional[str] = None) -> None:
+    """Upsert the watermark; an omitted field keeps its previous value (same
+    COALESCE-merge idiom as set_handoff)."""
+    conn.execute(
+        "INSERT INTO session_watermark (client, last_memory_id, worklog_hash, updated_at) "
+        "VALUES (?, ?, ?, datetime('now')) "
+        "ON CONFLICT(client) DO UPDATE SET "
+        "  last_memory_id = COALESCE(excluded.last_memory_id, session_watermark.last_memory_id), "
+        "  worklog_hash   = COALESCE(excluded.worklog_hash, session_watermark.worklog_hash), "
+        "  updated_at = datetime('now')",
+        (client, last_memory_id, worklog_hash),
+    )
+    conn.commit()

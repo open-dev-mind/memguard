@@ -14,6 +14,8 @@ Design rules:
 
 from __future__ import annotations
 
+import hashlib
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -53,11 +55,20 @@ def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> N
         pass
 
 
-def session_index(root: Optional[Path], payload: dict) -> str:
+def _max_memory_id(conn) -> int:
+    return int(conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM memories").fetchone()["m"])
+
+
+def session_index(root: Optional[Path], payload: dict, *, client: Optional[str] = None) -> str:
     """Micro-index injected at session start: counts + top hooks, ~250 tokens.
 
     Deliberately NOT the whole memory — the agent pulls details on demand via
     the `memory_query` MCP tool. That is the token economy.
+
+    WP7/K1 delta mode: the first session seen for *client* still gets this
+    full summary (top memories by usage). Every later session from the same
+    client only sees what's genuinely NEW since then — the "most used" list
+    barely moves between sessions and repeating it is pure token waste.
     """
     cfg = load_config(root)
     if not cfg["session_start"].get("enabled", True):
@@ -71,8 +82,39 @@ def session_index(root: Optional[Path], payload: dict) -> str:
         if not st["total"]:
             return ""
         budget = int(cfg["session_start"].get("budget_tokens", 250))
-        top = int(cfg["session_start"].get("top", 5))
         types = ", ".join(f"{k}: {v}" for k, v in st["by_type"].items())
+        key = client or "default"
+        wm = worklog.get_watermark(conn, key) if cfg["session_start"].get("delta", True) else None
+        max_id = _max_memory_id(conn)
+
+        if wm is not None:
+            last_id = int(wm["last_memory_id"] or 0)
+            worklog.set_watermark(conn, key, last_memory_id=max_id)
+            new_rows = conn.execute(
+                "SELECT type, content FROM memories WHERE id > ? ORDER BY id",
+                (last_id,)).fetchall()
+            if not new_rows:
+                return (f"<memguard>{st['total']} persistent memories ({types}), "
+                        f"none new since your last session here. Search with "
+                        f"`memory_query` before assuming.</memguard>")
+            lines = [f"<memguard>{len(new_rows)} new memories since your last "
+                    f"session here ({st['total']} total: {types}). Search with "
+                    f"`memory_query` before assuming:"]
+            used = count_tokens(lines[0])
+            for r in new_rows:
+                snippet = " ".join(r["content"].split())
+                if len(snippet) > 120:
+                    snippet = snippet[:119] + "…"
+                line = f"- [{r['type']}] {snippet}"
+                t = count_tokens(line)
+                if used + t > budget:
+                    break
+                lines.append(line)
+                used += t
+            lines.append("</memguard>")
+            return "\n".join(lines)
+
+        top = int(cfg["session_start"].get("top", 5))
         lines = [
             f"<memguard>This project has {st['total']} persistent memories ({types}).",
             "Search them with the `memory_query` MCP tool (or `memguard search`) "
@@ -93,14 +135,20 @@ def session_index(root: Optional[Path], payload: dict) -> str:
             lines.append(line)
             used += t
         lines.append("</memguard>")
+        worklog.set_watermark(conn, key, last_memory_id=max_id)
         return "\n".join(lines)
     finally:
         conn.close()
 
 
-def worklog_index(root: Optional[Path], payload: dict) -> str:
+def worklog_index(root: Optional[Path], payload: dict, *, client: Optional[str] = None) -> str:
     """Handoff + open questions injected at session start (before the memory
-    micro-index): the actionable work state the last session left behind."""
+    micro-index): the actionable work state the last session left behind.
+
+    WP7/K1 delta mode: identical rendered text as the one already sent to
+    this client is silently dropped instead of resent — a mid-task session
+    where nothing changed costs zero tokens here.
+    """
     cfg = load_config(root)
     if not cfg["session_start"].get("enabled", True):
         return ""
@@ -109,8 +157,18 @@ def worklog_index(root: Optional[Path], payload: dict) -> str:
     except FileNotFoundError:
         return ""
     try:
-        return worklog.render_block(
+        block = worklog.render_block(
             conn, budget=int(cfg["session_start"].get("budget_tokens", 250)))
+        if not block:
+            return ""
+        if not cfg["session_start"].get("delta", True):
+            return block
+        key = client or "default"
+        digest = hashlib.sha256(block.encode("utf-8")).hexdigest()[:16]
+        wm = worklog.get_watermark(conn, key)
+        unchanged = wm is not None and wm["worklog_hash"] == digest
+        worklog.set_watermark(conn, key, worklog_hash=digest)
+        return "" if unchanged else block
     finally:
         conn.close()
 
@@ -130,6 +188,46 @@ def _recall_line(row: dict, style: str) -> str:
     hint = (f"memory_query({row['id']})" if row["scope"] == "project"
             else f"memory_query({row['id']}, scope='user')")
     return head + content[:_SNIPPET_CHARS].rstrip() + f"... -> {hint}"
+
+
+# WP7/K2: prompts made ENTIRELY of these words carry no retrieval-worthy
+# content regardless of length ("ok, dzieki, kontynuuj" is 22 chars - past
+# min_prompt_chars, but still zero-value) - PL + EN continuation/ack cues.
+_CONFIRM_WORDS = {
+    "tak", "nie", "ok", "okej", "okay", "dobra", "dobrze", "spoko", "super",
+    "dzieki", "dzięki", "dziekuje", "dziękuję", "prosze", "proszę",
+    "kontynuuj", "kontynyuj", "dalej", "jasne", "zgoda", "wporzadku",
+    "wporządku", "git", "spox",
+    "yes", "yep", "yup", "no", "nope", "sure", "please", "continue", "go",
+    "on", "next", "thanks", "thank", "you", "got", "it", "sounds", "good",
+    "great", "perfect", "cool", "alright", "fine",
+}
+_WORD_RE = re.compile(r"[a-ząćęłńóśźż]+", re.IGNORECASE)
+
+
+def _is_confirmation_only(prompt: str, max_chars: int) -> bool:
+    """Whole prompt is nothing but confirmation/continuation words. A
+    stronger gate than the raw min_prompt_chars cutoff: catches short
+    acknowledgements that are still long enough to slip past it."""
+    if len(prompt) > max_chars:
+        return False
+    words = _WORD_RE.findall(prompt.lower())
+    if not words:
+        return False
+    return all(w in _CONFIRM_WORDS for w in words)
+
+
+# WP7/K3: cheap word-Jaccard (same idiom as capture.py's dedup) used as an
+# MMR-lite redundancy check - no extra embedding call needed, since the two
+# kept hits' own text is already in hand.
+def _word_set(text: str) -> set[str]:
+    return {w for w in re.findall(r"[\w][\w-]{2,}", text.lower())}
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
 
 
 def recall_block(root: Optional[Path], payload: dict) -> str:
@@ -153,7 +251,9 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
     if not rc.get("enabled", True):
         return ""
     prompt = (payload.get("prompt") or "").strip()
-    if len(prompt) < int(rc.get("min_prompt_chars", 12)) or prompt.startswith("/"):
+    if (len(prompt) < int(rc.get("min_prompt_chars", 12)) or prompt.startswith("/")
+            or (rc.get("skip_confirmations", True)
+                and _is_confirmation_only(prompt, int(rc.get("skip_max_chars", 40))))):
         return ""
     limit = int(rc.get("limit", 3))
     mode = str(rc.get("mode", "auto"))
@@ -200,19 +300,41 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
 
         budget = int(rc.get("budget_tokens", 500))
         style = str(rc.get("style", "pointer"))
-        lines = ["<memguard-recall>Possibly relevant memory (project + your ~/.memguard):"]
-        used = count_tokens(lines[0])
-        kept: list[tuple[str, int]] = []
-        for h in hits:
-            line = _recall_line(h, style)
-            t = count_tokens(line)
+        header = "<memguard-recall>Possibly relevant memory (project + your ~/.memguard):"
+        used = count_tokens(header)
+
+        rendered = [(h, _recall_line(h, style)) for h in hits]
+        rendered = [(h, line, count_tokens(line)) for h, line in rendered]
+
+        # WP7/K3: budget-aware packing. Vector mode carries a real cosine
+        # score, so select by score-per-token first - a cluster of long,
+        # similar hits would otherwise crowd the budget and starve a short,
+        # equally relevant one. FTS fallback has no score to divide by, so
+        # it keeps its rank order (unchanged from before this change).
+        order = (sorted(rendered, key=lambda r: r[0]["score"] / max(r[2], 1), reverse=True)
+                if is_vector else rendered)
+        redundancy_threshold = float(rc.get("redundancy_threshold", 0.6))
+
+        kept_ids: set[tuple[str, int]] = set()
+        kept_words: list[set[str]] = []
+        for h, line, t in order:
             if used + t > budget:
-                break
-            lines.append(line)
+                continue  # a later, smaller candidate may still fit
+            words = _word_set(line)
+            if is_vector and any(_jaccard(words, kw) > redundancy_threshold
+                                 for kw in kept_words):
+                continue  # near-duplicate of an already-kept hit
             used += t
-            kept.append((h["scope"], h["id"]))
-        if not kept:
+            kept_ids.add((h["scope"], h["id"]))
+            kept_words.append(words)
+        if not kept_ids:
             return ""
+
+        # output stays in original best-first order regardless of pack order
+        lines = [header] + [line for h, line, _t in rendered
+                            if (h["scope"], h["id"]) in kept_ids]
+        kept = [(h["scope"], h["id"]) for h, _line, _t in rendered
+               if (h["scope"], h["id"]) in kept_ids]
         if pconn is not None and dedup:
             memory.log_recall(pconn, session_id, kept)
         scopes.touch_hits(root, kept)
@@ -366,8 +488,8 @@ def _kimi_first_prompt_block(root: Optional[Path], payload: dict) -> str:
     try:
         if memory.greeted(conn, session_id):
             return ""
-        block = "\n".join(p for p in (worklog_index(root, payload),
-                                      session_index(root, payload)) if p)
+        block = "\n".join(p for p in (worklog_index(root, payload, client="kimi"),
+                                      session_index(root, payload, client="kimi")) if p)
         memory.mark_greeted(conn, session_id)
         return block
     finally:
@@ -402,7 +524,8 @@ def handle_hook(event: str, payload: dict,
             return (2, "", f"MemGuard: {note}") if note else (0, "", "")
         if event == "session-start":
             _roi_autoscan(root)
-            parts = [worklog_index(root, payload), session_index(root, payload)]
+            parts = [worklog_index(root, payload, client=client),
+                     session_index(root, payload, client=client)]
             return (0, "\n".join(p for p in parts if p), "")
         if event == "user-prompt-submit":
             parts = [_kimi_first_prompt_block(root, payload) if client == "kimi" else "",

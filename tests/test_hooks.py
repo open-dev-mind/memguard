@@ -78,6 +78,52 @@ def test_session_start_silent_without_project(tmp_path, monkeypatch):
     assert code == 0 and out == ""
 
 
+# --- WP7/K1: per-client delta at SessionStart -------------------------------- #
+
+def test_session_start_delta_reports_no_new_on_repeat(root, conn, cfg):
+    _seed(conn, cfg, "we use postgres")
+    first = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "postgres" in first
+    second = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "postgres" not in second and "none new since your last session" in second
+
+
+def test_session_start_delta_shows_only_new_memories(root, conn, cfg):
+    _seed(conn, cfg, "we use postgres")
+    handle_hook("session-start", {"cwd": str(root)})  # first call: full index
+    _seed(conn, cfg, "endpoints return json")
+    out = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "endpoints return json" in out and "postgres" not in out
+
+
+def test_session_start_delta_is_per_client(root, conn, cfg):
+    _seed(conn, cfg, "we use postgres")
+    handle_hook("session-start", {"cwd": str(root)}, client="claude")
+    # a different client has never seen anything yet -> still gets the full index
+    out = handle_hook("session-start", {"cwd": str(root)}, client="cline")[1]
+    assert "postgres" in out
+
+
+def test_session_start_delta_skips_unchanged_handoff(root, conn):
+    from memguard import worklog
+    worklog.set_handoff(conn, next_step="do the thing")
+    first = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "do the thing" in first
+    second = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "do the thing" not in second
+    worklog.set_handoff(conn, next_step="do the other thing")
+    third = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "do the other thing" in third
+
+
+def test_session_start_delta_can_be_disabled(root, conn, cfg):
+    _write_cfg(root, "session_start:\n  delta: false\n")
+    _seed(conn, cfg, "we use postgres")
+    handle_hook("session-start", {"cwd": str(root)})
+    out = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert "postgres" in out  # delta off -> full index every time, as before
+
+
 def test_recall_injects_matching_memories(root, conn, cfg):
     _seed(conn, cfg, "auth uses JWT tokens, not sessions")
     code, out, _err = handle_hook(
@@ -97,6 +143,33 @@ def test_recall_skips_short_prompts_and_commands(root, conn, cfg):
     assert handle_hook("user-prompt-submit", {"cwd": str(root), "prompt": "auth"})[1] == ""
     assert handle_hook("user-prompt-submit",
                        {"cwd": str(root), "prompt": "/clear the auth session now"})[1] == ""
+
+
+# --- WP7/K2: skip recall for confirmation-only prompts ----------------------- #
+
+def test_recall_skips_confirmation_only_prompt_past_min_chars(root, conn, cfg):
+    _seed(conn, cfg, "auth uses JWT")
+    prompt = "ok, dzieki, kontynuuj"  # 21 chars: past min_prompt_chars (12)
+    assert len(prompt) > 12
+    assert handle_hook("user-prompt-submit", {"cwd": str(root), "prompt": prompt})[1] == ""
+
+
+def test_recall_does_not_skip_confirmation_word_inside_a_real_question(root, conn, cfg):
+    _seed(conn, cfg, "auth uses JWT tokens, not sessions")
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "ok, how does auth work here?"})[1]
+    assert "JWT" in out
+
+
+def test_recall_confirmation_skip_can_be_disabled(root, conn, cfg, monkeypatch):
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.1\n"
+                     "  skip_confirmations: false\n")
+    _seed(conn, cfg, "auth uses JWT")
+    _set_vec(conn, 1, [1.0, 0.0])
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    prompt = "ok, dzieki, kontynuuj"
+    out = handle_hook("user-prompt-submit", {"cwd": str(root), "prompt": prompt})[1]
+    assert "JWT" in out
 
 
 def test_recall_pointer_style_shrinks_oversized_memory(root, conn, cfg):
@@ -213,6 +286,55 @@ def test_roi_penalty_can_be_disabled(root, conn, cfg, monkeypatch):
     out = handle_hook("user-prompt-submit",
                       {"cwd": str(root), "prompt": "tell me about authentication"})[1]
     assert "JWT" in out
+
+
+# --- WP7/K3: budget-aware packing + redundancy pruning ---------------------- #
+
+def test_recall_budget_packing_skips_giant_hit_for_two_smaller_ones(root, conn, cfg, monkeypatch):
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.1\n  style: full\n"
+                     "  budget_tokens: 200\n  limit: 3\n")
+    _seed(conn, cfg, "x" * 1800, "postgres storage note", "tailwind styling note")
+    _set_vec(conn, 1, [1.0, 0.0, 0.0])   # top score, but far too big for the budget
+    _set_vec(conn, 2, [0.5, 0.5, 0.0])
+    _set_vec(conn, 3, [0.4, 0.4, 0.2])
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0, 0.0]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "tell me storage details"})[1]
+    # old behaviour (break on first overflow) would have gone silent here -
+    # the giant top hit is skipped instead of blocking the two that fit
+    assert "postgres storage note" in out and "tailwind styling note" in out
+    assert "x" * 50 not in out
+
+
+def test_recall_redundancy_pruning_drops_near_duplicate_hit(root, conn, cfg, monkeypatch):
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.1\n  style: full\n")
+    _seed(conn, cfg,
+         "auth uses JWT tokens for authentication and sessions handling here",
+         "auth uses JWT tokens for authentication and cookies handling here",
+         "frontend uses tailwind for styling only")
+    _set_vec(conn, 1, [1.0, 0.0, 0.0])
+    _set_vec(conn, 2, [0.95, 0.05, 0.0])  # near-duplicate wording, slightly lower score
+    _set_vec(conn, 3, [0.3, 0.3, 0.3])
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0, 0.0]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "how does auth and styling work"})[1]
+    assert "sessions handling" in out       # the higher-scored of the pair is kept
+    assert "cookies handling" not in out    # its near-duplicate is dropped, not budget-worthy
+    assert "tailwind" in out                # the unrelated hit is unaffected
+
+
+def test_recall_redundancy_threshold_configurable(root, conn, cfg, monkeypatch):
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.1\n  style: full\n"
+                     "  redundancy_threshold: 0.99\n")
+    _seed(conn, cfg,
+         "auth uses JWT tokens for authentication and sessions handling here",
+         "auth uses JWT tokens for authentication and cookies handling here")
+    _set_vec(conn, 1, [1.0, 0.0, 0.0])
+    _set_vec(conn, 2, [0.95, 0.05, 0.0])
+    monkeypatch.setattr(scopes_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0, 0.0]])
+    out = handle_hook("user-prompt-submit",
+                      {"cwd": str(root), "prompt": "how does auth work"})[1]
+    assert "sessions handling" in out and "cookies handling" in out  # threshold raised: both kept
 
 
 def test_auto_mode_falls_back_to_fts_on_embed_failure(root, conn, cfg, monkeypatch):
@@ -386,8 +508,12 @@ def test_kimi_first_prompt_carries_session_block_once(root, conn, cfg):
     code, out, _err = handle_hook("user-prompt-submit", payload, client="kimi")
     assert code == 0 and "postgres" in out and "<memguard>" in out
     assert handle_hook("user-prompt-submit", payload, client="kimi")[1] == ""
-    other = dict(payload, session_id="k2")  # a new session gets it again
-    assert "postgres" in handle_hook("user-prompt-submit", other, client="kimi")[1]
+    # a new session still fires (per-session dedup), but the client watermark
+    # is unchanged since k1 - WP7/K1 delta mode reports "nothing new" instead
+    # of repeating the same memory the client already saw
+    other = dict(payload, session_id="k2")
+    out2 = handle_hook("user-prompt-submit", other, client="kimi")[1]
+    assert "postgres" not in out2 and "none new since your last session" in out2
 
 
 def test_kimi_first_prompt_includes_worklog(root, conn):

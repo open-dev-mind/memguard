@@ -42,12 +42,22 @@ DEFAULTS: dict[str, Any] = {
         "budget_tokens": 500,
         "limit": 3,
         "min_prompt_chars": 12,
+        "skip_confirmations": True,  # WP7/K2: also skip pure "ok/tak/kontynuuj"
+                                     # prompts up to skip_max_chars, not just
+                                     # ones under min_prompt_chars
+        "skip_max_chars": 40,
+        "redundancy_threshold": 0.6,  # WP7/K3: word-Jaccard above this between
+                                      # two kept hits means "same fact" - drop
+                                      # the second rather than spend budget on it
     },
     "session_start": {
         # SessionStart hook: micro-index instead of injecting everything.
         "enabled": True,
         "budget_tokens": 250,
         "top": 5,
+        "delta": True,  # WP7/K1: after the first session per client, only
+                        # inject what changed (new memories, a worklog whose
+                        # text actually differs) instead of the full state
     },
     "context": {"default_budget": 1500},
     "consult": {

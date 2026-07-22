@@ -151,6 +151,17 @@ CREATE TABLE IF NOT EXISTS capture_queue (
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     decided_at   TEXT
 );
+
+-- WP7/K1: per-client watermark for delta SessionStart injection. The first
+-- session for a given client (Claude Code, Cline, Kimi...) still gets the
+-- full micro-index + worklog; every later one only gets what changed since -
+-- new memories and a worklog whose rendered text actually differs.
+CREATE TABLE IF NOT EXISTS session_watermark (
+    client            TEXT PRIMARY KEY,
+    last_memory_id    INTEGER,     -- NULL means "never sent" - treat as 0
+    worklog_hash      TEXT,
+    updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 

@@ -380,10 +380,16 @@ recall:
   dedup: true           # ten sam wpis nie wchodzi 2x do jednej sesji
   budget_tokens: 500    # górny limit doklejki per prompt
   limit: 3              # max trafień
+  skip_confirmations: true  # pomiń recall dla promptów typu "ok, dzieki, kontynuuj"
+  skip_max_chars: 40        # ...do tylu znaków (dłuższe traktowane jak realny prompt)
+  redundancy_threshold: 0.6 # word-Jaccard: drugi z pary niemal identycznych trafień
+                             # (tryb wektorowy) nie wchodzi do budżetu
 session_start:
   enabled: true
   budget_tokens: 250
   top: 5
+  delta: true            # po pierwszej sesji per klient wstrzykuj tylko to, co
+                          # nowe (nowe wpisy, zmieniony handoff) zamiast całości
 context:
   default_budget: 1500
 roi:
