@@ -658,6 +658,11 @@ def review(scan, accept_id, mtype, reject_id, reject_all) -> None:
     if expired:
         click.echo(f"({expired} stale candidate(s) expired — default-reject)")
     if scan:
+        if not load_config()["capture"].get("enabled", False):
+            raise click.ClickException(
+                "capture is disabled by default (set capture.enabled: true in "
+                "config.yaml to turn it on) — see consult #58 backlog item 3: "
+                "on this project's own queue it was 0/12 accepted")
         click.echo(f"scanned: +{capture.scan(conn, root)} new candidate(s)")
     if accept_id is not None:
         row = capture.decide(conn, accept_id, "accepted")

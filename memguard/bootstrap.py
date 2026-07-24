@@ -74,6 +74,8 @@ consult:                # panel consultation via the consult tool (`memguard con
   models_ttl_h: 24      # cache lifetime of the model catalog (memguard models)
 verify:                 # experimental (Claude only): flag claims not backed by a tool call
   enabled: false
+capture:                # passive extraction (`memguard review --scan`): a safety net for
+  enabled: false        # an agent that never calls memory_add - off by default, see README
 """
 
 DEFAULT_RULES_YAML = """\

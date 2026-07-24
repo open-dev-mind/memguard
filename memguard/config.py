@@ -117,6 +117,15 @@ DEFAULTS: dict[str, Any] = {
         # memory/handoff/question action whose tool never ran this turn.
         "enabled": False,
     },
+    "capture": {
+        # Passive extraction (`memguard review --scan`): a safety net for an
+        # agent that never calls memory_add. Off by default (consult #58
+        # backlog item 3 audit, 2026-07-24): on this project's own queue, 12
+        # candidates over 5 days, 0 accepted, 12 rejected — an agent that
+        # already saves decisions via memory_add (the documented convention)
+        # makes this queue pure redundant review overhead, not a safety net.
+        "enabled": False,
+    },
 }
 
 

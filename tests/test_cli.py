@@ -265,6 +265,23 @@ def test_review_accept_moves_candidate_into_memory(root):
     assert "click for the CLI" in r.output
 
 
+def test_review_scan_disabled_by_default(root):
+    """Consult #58 backlog item 3 audit (2026-07-24): on this project's own
+    queue, 0/12 candidates were ever accepted - an agent that already saves
+    via memory_add makes passive capture pure review overhead, not a safety
+    net. Off unless a human opts in via config.yaml."""
+    r = _invoke(["review", "--scan"])
+    assert r.exit_code != 0
+    assert "capture is disabled by default" in r.output
+
+
+def test_review_scan_works_when_enabled(root):
+    (root / ".memguard" / "config.yaml").write_text(
+        "capture:\n  enabled: true\n", encoding="utf-8")
+    r = _invoke(["review", "--scan"])
+    assert r.exit_code == 0 and "scanned:" in r.output
+
+
 def test_review_reject_all(root):
     from memguard import db as db_mod
     conn = db_mod.connect(root / ".memguard" / "memory.db")
