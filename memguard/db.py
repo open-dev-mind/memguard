@@ -163,6 +163,23 @@ CREATE TABLE IF NOT EXISTS session_watermark (
     updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Consult #58 backlog item 2: silent proof-of-life for the CLI-hook layer.
+-- `claude hooks` (doctor) only proves the config FILE is correct; this proves
+-- the live CLI actually calls the hook. Written once per (event, client) per
+-- low-frequency event only (session-start/user-prompt-submit/stop/pre-compact
+-- always touch the DB anyway) — pre-tool-use/post-tool-use are deliberately
+-- excluded, they fire on every guarded tool call and doctor already gates
+-- their latency; adding a write there on every allowed call would tax
+-- exactly the metric that gate protects.
+CREATE TABLE IF NOT EXISTS hook_heartbeat (
+    event         TEXT NOT NULL,
+    client        TEXT NOT NULL DEFAULT '',
+    last_seen_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    version       TEXT NOT NULL DEFAULT '',
+    count         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (event, client)
+);
+
 -- WP7/D1: content-hash embedding cache. Keyed by (hash, model) so switching
 -- embedding models naturally invalidates it (different vector space) instead
 -- of needing an explicit purge. Saves the NIM call/latency for content that

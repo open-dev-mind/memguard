@@ -86,6 +86,43 @@ def test_init_skips_outside_git_repo(tmp_path):
     assert any("skip" in m and "git hooks" in m for m in msgs)
 
 
+def test_refresh_rewrites_drifted_shim(tmp_path):
+    """`_install_git_hooks` only ever writes a MISSING shim; a shim whose
+    content already drifted from the current template used to stay stale
+    forever (consult #58 backlog item 2 - the exact gap `refresh_git_hooks`
+    closes)."""
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    _init(tmp_path)
+    path = tmp_path / ".git" / "hooks" / "pre-commit"
+    path.write_text(path.read_text(encoding="utf-8").replace("git-hook", "git-hook-OLD"),
+                    encoding="utf-8")
+    msgs: list[str] = []
+    bootstrap.refresh_git_hooks(tmp_path, msgs.append)
+    assert any("refresh" in m and "pre-commit" in m for m in msgs)
+    assert bootstrap.GIT_HOOK_MARKER in path.read_text(encoding="utf-8")
+    assert "git-hook-OLD" not in path.read_text(encoding="utf-8")
+
+
+def test_refresh_never_touches_foreign_hook(tmp_path):
+    hooks_dir = tmp_path / ".git" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    for hook in gitguard.GIT_HOOKS:
+        (hooks_dir / hook).write_text("#!/bin/sh\nmy own\n", encoding="utf-8")
+    msgs: list[str] = []
+    bootstrap.refresh_git_hooks(tmp_path, msgs.append)
+    assert not msgs
+    for hook in gitguard.GIT_HOOKS:
+        assert (hooks_dir / hook).read_text(encoding="utf-8") == "#!/bin/sh\nmy own\n"
+
+
+def test_refresh_is_a_noop_when_current(tmp_path):
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    _init(tmp_path)
+    msgs: list[str] = []
+    bootstrap.refresh_git_hooks(tmp_path, msgs.append)
+    assert not msgs
+
+
 def test_shim_blocks_via_real_subprocess(tmp_path, monkeypatch):
     """End to end: the CLI entrypoint exits 1 with the reason on stderr."""
     import os

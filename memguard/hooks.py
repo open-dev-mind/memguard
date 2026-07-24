@@ -19,13 +19,22 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from memguard import db, memory, report, roi, rules, scopes, verify, worklog
+from memguard import __version__, db, memory, report, roi, rules, scopes, verify, worklog
 from memguard.config import load_config
 from memguard.embed import EmbedError, rerank
 from memguard.tokens import count_tokens
 
 EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
           "user-prompt-submit", "pre-compact")
+
+# Heartbeat only these — they already touch the DB on every call regardless
+# (session/prompt/stop/compact handlers all open a connection), so recording
+# a proof-of-life row is free. pre-tool-use/post-tool-use fire on every
+# guarded tool call and are deliberately excluded: doctor gates their latency
+# (hook latency check), and an allowed call does zero DB I/O today — adding
+# one here would tax exactly the metric that gate protects. Their liveness is
+# already inferred indirectly via rule_events when a rule actually fires.
+_HEARTBEAT_EVENTS = {"session-start", "user-prompt-submit", "stop", "pre-compact"}
 
 
 def _root_for(payload: dict) -> Optional[Path]:
@@ -53,6 +62,28 @@ def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> N
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - reporting must not affect enforcement
+        pass
+
+
+def _record_heartbeat(root: Optional[Path], event: str, client: Optional[str]) -> None:
+    """Silent proof-of-life, guarded like `_record_rule_fires` — a broken
+    heartbeat write must never turn a working hook into a failing one."""
+    if event not in _HEARTBEAT_EVENTS:
+        return
+    try:
+        conn = _connect(root)
+        try:
+            conn.execute(
+                "INSERT INTO hook_heartbeat (event, client, last_seen_at, version, count) "
+                "VALUES (?, ?, datetime('now'), ?, 1) "
+                "ON CONFLICT (event, client) DO UPDATE SET "
+                "last_seen_at = excluded.last_seen_at, version = excluded.version, "
+                "count = hook_heartbeat.count + 1",
+                (event, client or "", __version__))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - heartbeat must not affect enforcement
         pass
 
 
@@ -546,6 +577,7 @@ def handle_hook(event: str, payload: dict,
     try:
         payload = _normalize_payload(payload)
         root = _root_for(payload)
+        _record_heartbeat(root, event, client)
         if event == "pre-tool-use":
             allow_self = bool(load_config(root)["rules"].get("allow_self_edit", False))
             reason = rules.check_pre_tool_use(rules.load_rules(root), payload, root=root,

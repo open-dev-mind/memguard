@@ -105,6 +105,63 @@ def test_fix_reregisters_project_mcp(root, tmp_path):
         == doctor.OK
 
 
+# --- git hooks drift (consult #58 backlog item 2) --------------------------- #
+
+def test_git_hooks_skip_without_git_repo(root, tmp_path):
+    r, home = _wired(root)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "git hooks") \
+        == doctor.SKIP
+
+
+def test_git_hooks_ok_after_init_in_git_repo(root, tmp_path):
+    (root / ".git" / "hooks").mkdir(parents=True)
+    r, home = _wired(root)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "git hooks") \
+        == doctor.OK
+
+
+def test_git_hooks_drift_warns_and_fix_repairs(root, tmp_path):
+    (root / ".git" / "hooks").mkdir(parents=True)
+    r, home = _wired(root)
+    path = r / ".git" / "hooks" / "pre-commit"
+    path.write_text(path.read_text(encoding="utf-8").replace("git-hook", "git-hook-OLD"),
+                    encoding="utf-8")
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    c = next(c for c in checks if c.name == "git hooks")
+    assert c.status == doctor.WARN and "outdated" in c.detail and c.fixable
+    doctor.apply_fixes(r, home, lambda *_: None)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "git hooks") \
+        == doctor.OK
+
+
+def test_git_hooks_foreign_warns_but_is_not_fixable(root, tmp_path):
+    (root / ".git" / "hooks").mkdir(parents=True)
+    r, home = _wired(root)
+    # both shims already installed current by init; overwrite just one with a
+    # foreign hook so it's the ONLY thing wrong (no missing/stale mixed in)
+    (r / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\nmy own\n", encoding="utf-8")
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    c = next(c for c in checks if c.name == "git hooks")
+    assert c.status == doctor.WARN and "foreign" in c.detail and not c.fixable
+
+
+# --- hook heartbeat (consult #58 backlog item 2) ----------------------------- #
+
+def test_hook_heartbeat_warns_before_any_real_session(root, tmp_path):
+    r, home = _wired(root)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "hook heartbeat") \
+        == doctor.WARN
+
+
+def test_hook_heartbeat_ok_after_a_real_hook_call(root, tmp_path):
+    from memguard.hooks import handle_hook  # noqa: PLC0415
+
+    r, home = _wired(root)
+    handle_hook("session-start", {"cwd": str(r)})
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "hook heartbeat") \
+        == doctor.OK
+
+
 # --- Kimi Code checks ------------------------------------------------------- #
 
 def test_kimi_mcp_warn_when_unregistered_and_fix_repairs(root, tmp_path):

@@ -241,6 +241,58 @@ def _check_hook_latency(root: Path, *, probe: bool) -> Check:
     return Check("hook latency", OK, f"median {ms:.0f} ms per hook call")
 
 
+def _check_git_hooks(root: Path) -> Check:
+    """`.git/hooks/pre-commit`/`pre-push` shims — `_install_git_hooks` only
+    writes a MISSING one, it never notices an existing shim has drifted from
+    the current template (version upgrade changed it, or the interpreter path
+    it embeds moved), so that drift was previously silent and permanent
+    (consult #58 backlog item 2)."""
+    if not (root / ".git" / "hooks").is_dir():
+        return Check("git hooks", SKIP, "not a git repository")
+    from memguard.gitguard import GIT_HOOKS  # noqa: PLC0415
+
+    missing, stale, foreign = [], [], []
+    for hook in GIT_HOOKS:
+        path = root / ".git" / "hooks" / hook
+        if not path.exists():
+            missing.append(hook)
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if bootstrap.GIT_HOOK_MARKER not in text:
+            foreign.append(hook)
+        elif text != bootstrap.git_hook_shim_text(hook):
+            stale.append(hook)
+    if missing or stale:
+        parts = []
+        if missing:
+            parts.append(f"{len(missing)} missing ({', '.join(missing)})")
+        if stale:
+            parts.append(f"{len(stale)} outdated ({', '.join(stale)})")
+        return Check("git hooks", WARN,
+                     "; ".join(parts) + " - run `memguard doctor --fix`", fixable=True)
+    if foreign:
+        return Check("git hooks", WARN,
+                     f"{len(foreign)} foreign hook(s) not managed by memguard "
+                     f"({', '.join(foreign)}) - protect_branch is not enforced there")
+    return Check("git hooks", OK, f"all {len(GIT_HOOKS)} shim(s) up to date")
+
+
+def _check_hook_heartbeat(conn) -> Check:
+    """`claude hooks`/`kimi hooks` only prove the config FILE is correct —
+    this proves a live session actually called one. A gap between the two
+    (registered but zero heartbeat) means something is silently broken end to
+    end: wrong interpreter escaping doctor's own probe, a client-side bug, or
+    simply no session has run here yet (consult #58 backlog item 2)."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS n, MAX(last_seen_at) AS last FROM hook_heartbeat").fetchone()
+    if not row or not row["n"]:
+        return Check("hook heartbeat", WARN,
+                     "no recorded hook invocation yet - expected right after `init`; "
+                     "if it still says this after a real session, hooks look "
+                     "registered but are not actually firing")
+    return Check("hook heartbeat", OK, f"last seen {row['last']} UTC")
+
+
 def _check_db(root: Path) -> tuple[Check, Optional[object]]:
     path = root / db.DIR_NAME / db.DB_NAME
     if not path.exists():
@@ -463,6 +515,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
         try:
             checks.append(_check_coverage(conn, cfg))
             checks.append(_check_anchors(root, conn))
+            checks.append(_check_hook_heartbeat(conn))
         finally:
             conn.close()
 
@@ -475,6 +528,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_hooks(root))
     checks.append(_check_hook_python(root, probe=probe))
     checks.append(_check_hook_latency(root, probe=probe))
+    checks.append(_check_git_hooks(root))
     checks.append(_check_rules(root))
     checks.append(_check_user_store())
     return checks
@@ -490,3 +544,4 @@ def apply_fixes(root: Path, home: Path, echo: Callable[[str], None]) -> None:
     bootstrap._merge_cline_settings(home, echo)
     bootstrap._merge_antigravity_settings(home, echo)
     bootstrap._merge_kimi_hooks(home, echo)
+    bootstrap.refresh_git_hooks(root, echo)

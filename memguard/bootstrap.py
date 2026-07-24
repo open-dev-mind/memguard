@@ -572,6 +572,16 @@ def _merge_kimi_hooks(home: Path, echo: Callable[[str], None]) -> None:
 GIT_HOOK_MARKER = "-m memguard git-hook"
 
 
+def git_hook_shim_text(hook: str) -> str:
+    """The shim `.git/hooks/<hook>` should contain right now — shared by the
+    installer, the refresher, and `doctor`'s drift check, so there is exactly
+    one place that defines what "current" means. Embeds `sys.executable`, so
+    it also changes if the interpreter memguard runs under moves."""
+    return ("#!/bin/sh\n"
+            f"# memguard shim - evaluates protect_branch from .memguard/rules.yaml\n"
+            f"{_shell_quoted_exe()} -m memguard git-hook {hook} || exit 1\n")
+
+
 def _install_git_hooks(target: Path, echo: Callable[[str], None]) -> None:
     """Thin shims in .git/hooks/ — enforcement that fires for EVERY git use,
     not just inside AI CLIs. Never overwrites a foreign hook (chaining a
@@ -592,16 +602,39 @@ def _install_git_hooks(target: Path, echo: Callable[[str], None]) -> None:
                 echo(f"  skip   .git/hooks/{hook} (foreign hook exists - chain "
                      f"`{_shell_quoted_exe()} -m memguard git-hook {hook}` yourself)")
             continue
-        path.write_text(
-            "#!/bin/sh\n"
-            f"# memguard shim - evaluates protect_branch from .memguard/rules.yaml\n"
-            f"{_shell_quoted_exe()} -m memguard git-hook {hook} || exit 1\n",
-            encoding="utf-8", newline="\n")
+        path.write_text(git_hook_shim_text(hook), encoding="utf-8", newline="\n")
         try:
             path.chmod(0o755)
         except OSError:  # pragma: no cover - Windows git runs sh hooks regardless
             pass
         echo(f"  write  .git/hooks/{hook} (memguard shim)")
+
+
+def refresh_git_hooks(target: Path, echo: Callable[[str], None]) -> None:
+    """Rewrite memguard-owned shims whose content has drifted from the
+    current template (a shim template change between versions, or the
+    interpreter path moving on this machine) — `_install_git_hooks` only
+    writes a MISSING shim, it never updates an existing one, so drift was
+    previously invisible and permanent (consult #58 backlog item 2). A
+    foreign hook (no GIT_HOOK_MARKER) is still never touched."""
+    hooks_dir = target / ".git" / "hooks"
+    if not hooks_dir.is_dir():
+        return
+    from memguard.gitguard import GIT_HOOKS  # noqa: PLC0415
+
+    for hook in GIT_HOOKS:
+        path = hooks_dir / hook
+        current = git_hook_shim_text(hook)
+        if path.exists():
+            existing = path.read_text(encoding="utf-8", errors="ignore")
+            if GIT_HOOK_MARKER not in existing or existing == current:
+                continue
+        path.write_text(current, encoding="utf-8", newline="\n")
+        try:
+            path.chmod(0o755)
+        except OSError:  # pragma: no cover - Windows git runs sh hooks regardless
+            pass
+        echo(f"  refresh .git/hooks/{hook} (shim was outdated)")
 
 
 def _merge_gitignore(target: Path, echo: Callable[[str], None]) -> None:

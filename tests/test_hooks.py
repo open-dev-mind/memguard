@@ -579,6 +579,40 @@ def test_block_verdict_survives_corrupt_db(root):
     assert code == 2 and "secrets" in err
 
 
+# --- heartbeat (consult #58 backlog item 2) ---------------------------------
+
+def test_heartbeat_recorded_for_low_frequency_events(root, conn):
+    handle_hook("session-start", {"cwd": str(root)})
+    handle_hook("user-prompt-submit", {"cwd": str(root), "prompt": "does this get recalled"})
+    rows = {r["event"]: r for r in conn.execute("SELECT * FROM hook_heartbeat").fetchall()}
+    assert set(rows) == {"session-start", "user-prompt-submit"}
+    assert rows["session-start"]["count"] == 1
+
+
+def test_heartbeat_not_recorded_for_pre_tool_use(root, conn):
+    """Deliberate: pre-tool-use fires on every guarded tool call and its
+    latency is separately gated by doctor - it must not gain a DB write on
+    every allowed call just to feed this diagnostic."""
+    handle_hook("pre-tool-use",
+               {"tool_name": "Edit", "cwd": str(root),
+                "tool_input": {"file_path": str(root / "x.py")}})
+    assert conn.execute("SELECT COUNT(*) AS n FROM hook_heartbeat").fetchone()["n"] == 0
+
+
+def test_heartbeat_survives_corrupt_db(root):
+    (root / db.DIR_NAME / db.DB_NAME).write_bytes(b"definitely not sqlite")
+    code, _out, _err = handle_hook("session-start", {"cwd": str(root)})
+    assert code == 0  # fail-open, same contract as _record_rule_fires
+
+
+def test_heartbeat_increments_and_updates_client(root, conn):
+    handle_hook("stop", {"cwd": str(root)})
+    handle_hook("stop", {"cwd": str(root)}, client="kimi")
+    rows = conn.execute("SELECT * FROM hook_heartbeat WHERE event = 'stop'").fetchall()
+    clients = {r["client"] for r in rows}
+    assert clients == {"", "kimi"}
+
+
 # --- Kimi: first-prompt session block (SessionStart is observation-only there) ---
 
 def test_kimi_first_prompt_carries_session_block_once(root, conn, cfg):
