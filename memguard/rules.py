@@ -121,10 +121,18 @@ def _rel_posix(file_path: str, cwd: str) -> str:
 
 
 def _path_matches(file_path: str, patterns: list[str], cwd: str) -> Optional[str]:
+    """A `**/` prefix is meant as "any depth, including the project root" —
+    but fnmatch requires the pattern's literal '/' to appear in the target,
+    so a root-level file (no '/' in its relative path) never matches
+    "**/*.pem" even though the author's intent plainly covers it. Also try
+    the pattern with that prefix stripped, so root-level files aren't
+    silently unprotected (found by `memguard rules redteam`)."""
     rel = _rel_posix(file_path, cwd)
     name = Path(file_path).name
     for pat in patterns:
-        if rel == pat or fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+        candidates = [pat, pat[3:]] if pat.startswith("**/") else [pat]
+        if rel == pat or any(fnmatch.fnmatch(rel, c) or fnmatch.fnmatch(name, c)
+                             for c in candidates):
             return pat
     return None
 

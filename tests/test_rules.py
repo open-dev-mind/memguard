@@ -57,6 +57,17 @@ def test_block_paths_denies_matching_edit(tmp_path):
     assert deny2
 
 
+def test_block_paths_matches_root_level_file_against_double_star_pattern(tmp_path):
+    """"**/*.pem" is meant to cover any depth including the project root —
+    plain fnmatch needs a literal '/' in the target to match a "**/" pattern,
+    so a root-level secret.pem used to fall through unprotected."""
+    r = [Rule("secrets", "block_paths", data={"paths": ["**/*.pem", "**/id_rsa*"]})]
+    assert rules.check_pre_tool_use(
+        r, _payload("Edit", {"file_path": str(tmp_path / "secret.pem")}, tmp_path))
+    assert rules.check_pre_tool_use(
+        r, _payload("Edit", {"file_path": str(tmp_path / "id_rsa")}, tmp_path))
+
+
 def test_block_paths_allows_other_files(tmp_path):
     r = [Rule("secrets", "block_paths", data={"paths": [".env"]})]
     assert rules.check_pre_tool_use(

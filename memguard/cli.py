@@ -740,5 +740,25 @@ def rules_check() -> None:
     click.echo("rules.yaml OK")
 
 
+@rules.command("redteam")
+@click.option("--max-bypass-rate", type=float, default=None,
+              help="Exit non-zero if the bypass-rate (0-1) exceeds this; for CI.")
+def rules_redteam(max_bypass_rate: float | None) -> None:
+    """Probe the rules engine with mild bypass attempts; report a bypass-rate.
+
+    Runs in a disposable temp project + git repo (never touches this one).
+    """
+    from memguard import redteam  # noqa: PLC0415
+
+    results = redteam.run_redteam()
+    click.echo(redteam.format_results(results))
+    if max_bypass_rate is not None:
+        surprises, total = redteam.bypass_rate(results)
+        rate = (surprises / total) if total else 0.0
+        if rate > max_bypass_rate:
+            raise click.ClickException(
+                f"bypass-rate {rate:.0%} above threshold {max_bypass_rate:.0%}")
+
+
 if __name__ == "__main__":
     cli()

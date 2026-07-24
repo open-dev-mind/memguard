@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 
 import pytest
 from click.testing import CliRunner
@@ -130,6 +131,17 @@ def test_rules_show_and_check(root):
     r = _invoke(["rules", "show"])
     assert "protect-secrets" in r.output
     assert _invoke(["rules", "check"]).exit_code == 0
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_rules_redteam_reports_and_gates():
+    r = _invoke(["rules", "redteam"])
+    assert r.exit_code == 0
+    assert "bypass-rate:" in r.output
+
+    gated = _invoke(["rules", "redteam", "--max-bypass-rate=-0.1"])
+    assert gated.exit_code != 0
+    assert "bypass-rate" in gated.output and "above threshold" in gated.output
 
 
 def test_show_command(root):
