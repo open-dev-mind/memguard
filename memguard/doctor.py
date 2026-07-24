@@ -401,8 +401,11 @@ def _grep_hit(root: Path, rx: "re.Pattern") -> bool:
     return False
 
 
-def _anchor_orphaned(root: Path, anchor: str) -> bool:
-    """A memory is orphaned when its anchor resolves to nothing in the tree."""
+def anchor_orphaned(root: Path, anchor: str) -> bool:
+    """A memory is orphaned when its anchor resolves to nothing in the tree.
+
+    Public (not `_`-prefixed): `report.py` reuses this to cross orphan status
+    against access_count — see its "stale but active" section."""
     if anchor.startswith("grep:"):
         try:
             rx = re.compile(anchor[len("grep:"):])
@@ -421,7 +424,7 @@ def _check_anchors(root: Path, conn) -> Check:
     rows = mem.anchored(conn)
     if not rows:
         return Check("anchors", OK, "no anchored memories")
-    orphans = [r for r in rows if _anchor_orphaned(root, r["anchor"])]
+    orphans = [r for r in rows if anchor_orphaned(root, r["anchor"])]
     if orphans:
         sample = ", ".join(f"#{r['id']} ({r['anchor']})" for r in orphans[:3])
         return Check("anchors", WARN,

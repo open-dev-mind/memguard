@@ -44,6 +44,49 @@ def test_report_superseded_and_anchored(conn, root):
     assert "1 superseded" in rep and "1 anchored" in rep
 
 
+# --- stale but active (orphaned anchor x access_count cross-check) --------- #
+
+def test_stale_active_flags_orphaned_and_recalled_anchor(conn, root):
+    mid, _ = mem.add_memory(conn, "old claim about a deleted module", "architecture",
+                            embed=False, anchor="deleted_module.py")
+    mem.touch(conn, [mid])
+    mem.touch(conn, [mid])
+    rep = report.build_report(conn, root)
+    assert "Stale but active: 1 anchored memorie(s) orphaned" in rep
+    assert "1 of those still actively recalled" in rep
+    assert f"#{mid} (2x)" in rep and "deleted_module.py" in rep
+
+
+def test_stale_active_silent_when_anchor_still_resolves(conn, root):
+    (root / "still_here.py").write_text("x = 1\n", encoding="utf-8")
+    mid, _ = mem.add_memory(conn, "current claim", "architecture", embed=False,
+                            anchor="still_here.py")
+    mem.touch(conn, [mid])
+    assert "Stale but active" not in report.build_report(conn, root)
+
+
+def test_stale_active_lists_orphan_even_when_never_recalled_but_notes_lower_risk(conn, root):
+    mem.add_memory(conn, "nobody asks about this anymore", "decision", embed=False,
+                   anchor="also_gone.py")
+    rep = report.build_report(conn, root)
+    assert "Stale but active: 1 anchored memorie(s) orphaned" in rep
+    assert "0 of those still actively recalled" in rep
+    assert "none recalled yet" in rep
+
+
+def test_stale_active_ignores_age_alone(conn, root):
+    """Deliberate: a decision/convention stays true indefinitely in this
+    model, unlike a personal wiki's time-bound data feeds - only a broken
+    anchor is a reliable staleness signal, not sheer age."""
+    mid, _ = mem.add_memory(conn, "an old but still-correct decision", "decision",
+                            embed=False)
+    conn.execute("UPDATE memories SET created_at = datetime('now', '-365 days') WHERE id = ?",
+                (mid,))
+    conn.commit()
+    mem.touch(conn, [mid])
+    assert "Stale but active" not in report.build_report(conn, root)
+
+
 def test_rule_firings_logged_by_hook_and_reported(root):
     from memguard.hooks import handle_hook
     _invoke(["init", str(root)])

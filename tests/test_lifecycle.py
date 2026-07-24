@@ -110,14 +110,14 @@ def test_no_hint_when_supersedes_explicit(conn, monkeypatch):
 
 def test_anchor_orphaned_glob(tmp_path):
     (tmp_path / "real.py").write_text("x = 1", encoding="utf-8")
-    assert doctor._anchor_orphaned(tmp_path, "*.py") is False
-    assert doctor._anchor_orphaned(tmp_path, "nope/*.py") is True
+    assert doctor.anchor_orphaned(tmp_path, "*.py") is False
+    assert doctor.anchor_orphaned(tmp_path, "nope/*.py") is True
 
 
 def test_anchor_orphaned_grep(tmp_path):
     (tmp_path / "app.py").write_text("SECRET_TOKEN = 'x'", encoding="utf-8")
-    assert doctor._anchor_orphaned(tmp_path, "grep:SECRET_TOKEN") is False
-    assert doctor._anchor_orphaned(tmp_path, "grep:NOT_THERE_AT_ALL") is True
+    assert doctor.anchor_orphaned(tmp_path, "grep:SECRET_TOKEN") is False
+    assert doctor.anchor_orphaned(tmp_path, "grep:NOT_THERE_AT_ALL") is True
 
 
 def test_doctor_flags_orphaned_anchor(root, conn):
@@ -130,8 +130,8 @@ def test_absolute_anchor_does_not_crash_doctor(tmp_path):
     """Path.glob rejects absolute patterns; doctor must degrade, not crash."""
     real = tmp_path / "real.py"
     real.write_text("x = 1", encoding="utf-8")
-    assert doctor._anchor_orphaned(tmp_path, str(real)) is False
-    assert doctor._anchor_orphaned(tmp_path, str(tmp_path / "missing.py")) is True
+    assert doctor.anchor_orphaned(tmp_path, str(real)) is False
+    assert doctor.anchor_orphaned(tmp_path, str(tmp_path / "missing.py")) is True
 
 
 # --- [[#N]] link expansion ------------------------------------------------- #

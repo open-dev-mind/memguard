@@ -79,6 +79,44 @@ def _roi_section(conn) -> list[str]:
     return roi.format_summary(conn).splitlines()
 
 
+def _stale_active_section(conn, root: Optional[Path]) -> list[str]:
+    """Cross-check two signals MemGuard already tracks separately but never
+    against each other: `doctor:anchors` (is this memory's claim about the
+    code still true?) and access_count (is anyone still relying on it?). An
+    orphaned anchor nobody ever recalls is stale but harmless; an orphaned
+    anchor recalled every session is actively feeding the agent an outdated
+    fact - the "confidently wrong" case (borrowed from an audit-skill idea
+    seen on X: cross claims-vs-reality with what's actually in active use,
+    read 2026-07-24). Age alone is deliberately NOT used as a staleness
+    signal here - unlike a personal wiki's time-bound data feeds, a decision
+    or convention in this memory model stays true indefinitely; only a
+    broken anchor is a reliable "this claim may no longer hold" signal."""
+    if root is None:
+        return []
+    rows = conn.execute(
+        f"SELECT id, type, content, anchor, access_count FROM memories "
+        f"WHERE {_ACTIVE} AND anchor IS NOT NULL AND anchor != '' "
+        "ORDER BY access_count DESC").fetchall()
+    if not rows:
+        return []
+    from memguard import doctor  # noqa: PLC0415 - keep report import-light
+
+    orphaned = [r for r in rows if doctor.anchor_orphaned(root, r["anchor"])]
+    if not orphaned:
+        return []
+    active = [r for r in orphaned if r["access_count"] > 0]
+    lines = [f"Stale but active: {len(orphaned)} anchored memorie(s) orphaned "
+             f"(code moved/deleted); {len(active)} of those still actively recalled "
+             "- these are the ones most likely to confidently wrong-answer you:"]
+    for r in active[:8]:
+        snippet = " ".join(r["content"].split())[:60]
+        lines.append(f"    #{r['id']} ({r['access_count']}x) [{r['type']}] "
+                     f"anchor '{r['anchor']}': {snippet}")
+    if not active:
+        lines.append("    (none recalled yet - lower risk, but still worth a fix/supersede)")
+    return lines
+
+
 def _rules_section(conn, root: Optional[Path]) -> list[str]:
     loaded = rules_mod.load_rules(root)
     fires = {(r["rule_id"], r["kind"]): r["n"] for r in conn.execute(
@@ -106,7 +144,7 @@ def build_report(conn: sqlite3.Connection, root: Optional[Path],
     """Project report; when *user_conn* is given, the ~/.memguard store is
     summarised too (memory + recall; rules stay project-only)."""
     sections = [_memory_section(conn), _recall_section(conn), _roi_section(conn),
-                _rules_section(conn, root)]
+                _stale_active_section(conn, root), _rules_section(conn, root)]
     if user_conn is not None:
         sections.append(_memory_section(user_conn, "User memory"))
         sections.append(_recall_section(user_conn, "User recall"))
