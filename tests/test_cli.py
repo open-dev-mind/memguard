@@ -317,6 +317,31 @@ def test_review_stdout_is_utf8_despite_legacy_locale(tmp_path):
     assert "żółty tryb (ąćęłńóśźż)".encode("utf-8") in r.stdout
 
 
+def test_models_survives_non_cp1250_catalog_note(tmp_path):
+    """Vendor catalog notes carry characters cp1250 cannot encode (U+2011 in
+    NVIDIA's own descriptions); under a legacy locale that aborted the whole
+    listing mid-way with UnicodeEncodeError instead of printing it."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    (tmp_path / ".memguard").mkdir()
+    home = tmp_path / "mg-home"
+    (home / ".memguard").mkdir(parents=True)
+    (home / ".memguard" / "models_cache.json").write_text(json.dumps({
+        "fetched_at": time.time(),
+        "models": [{"id": "vendor/model:free", "context": 128000,
+                    "note": "NVIDIA‑Nemotron‑Nano reasoning model"}],
+    }), encoding="utf-8")
+    env = {**os.environ, "PYTHONIOENCODING": "cp1250", "MEMGUARD_HOME": str(home)}
+    env.pop("NVIDIA_API_KEY", None)  # keep the run offline: NIM half returns []
+    r = subprocess.run([sys.executable, "-m", "memguard", "models"],
+                       capture_output=True, cwd=tmp_path, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert b"vendor/model:free" in r.stdout
+
+
 def test_similar_reports_no_pairs_on_empty_memory(root):
     r = _invoke(["similar"])
     assert r.exit_code == 0 and "No candidate pairs" in r.output

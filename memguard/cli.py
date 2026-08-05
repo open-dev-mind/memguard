@@ -208,6 +208,7 @@ def models(refresh) -> None:
     """List free models (OpenRouter + NVIDIA NIM) usable in consult panels."""
     from memguard import llm  # noqa: PLC0415
 
+    _force_utf8_stdio()  # catalog notes are vendor text: U+2011, dashes, quotes
     try:
         rows = llm.list_models(load_config(), refresh=refresh)
     except llm.LLMError as exc:
@@ -572,11 +573,13 @@ def _force_utf8_stdio() -> None:
 
     Most human-facing commands stay untouched: a real Windows console gets
     correct Unicode I/O from Python regardless of codepage (PEP 528), so
-    forcing this would be redundant there. `review` is the exception — its
-    output is real transcript content (often non-ASCII) and gets viewed
-    through pipes/terminal wrappers that DON'T get PEP 528's console-API
-    path (redirected output, some terminal emulators), where the legacy
-    codepage fallback still mangles it (see memory #30)."""
+    forcing this would be redundant there. The exceptions are the commands
+    that print text this project did not author — `review` (transcript
+    content) and `models` (vendor catalog notes). Those get viewed through
+    pipes/terminal wrappers that DON'T get PEP 528's console-API path
+    (redirected output, some terminal emulators), where the legacy codepage
+    fallback still mangles them; for `models` a single U+2011 in a vendor
+    note was enough to abort the listing mid-way (see memory #30)."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
