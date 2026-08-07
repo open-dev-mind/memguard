@@ -117,6 +117,15 @@ DEFAULTS: dict[str, Any] = {
         # memory/handoff/question action whose tool never ran this turn.
         "enabled": False,
     },
+    "evidence": {
+        # Log every guarded tool call (allowed too), not just rule firings.
+        # On by default: the cost is one insert per pre-tool-use hook (12 ms
+        # measured against a 466 ms hook call), and a trail that is off by
+        # default records nothing on the day you need to ask what happened.
+        "enabled": True,
+        "detail_chars": 200,   # truncate the logged path/command to this
+        "retention_days": 30,  # `memguard gc` prunes older rows; 0 = keep all
+    },
     "capture": {
         # Passive extraction (`memguard review --scan`): a safety net for an
         # agent that never calls memory_add. Off by default (consult #58

@@ -721,3 +721,59 @@ def test_clear_nudge_quiet_without_transcript_path(root, conn):
     payload = {"cwd": str(root), "prompt": "keep working on the parser please",
                "session_id": "n5"}  # no transcript_path (Kimi shape)
     assert handle_hook("user-prompt-submit", payload)[1] == ""
+
+
+# --- evidence trail: allowed calls are recorded too, and never enforce ---
+
+def _actions(conn):
+    return list(conn.execute("SELECT tool, decision, rule_id, target FROM action_log"))
+
+
+def test_allowed_call_is_logged(root, conn):
+    handle_hook("pre-tool-use", {"tool_name": "Bash", "cwd": str(root),
+                                 "tool_input": {"command": "git status"}})
+    rows = _actions(conn)
+    assert len(rows) == 1
+    assert (rows[0]["tool"], rows[0]["decision"]) == ("Bash", "allow")
+    assert rows[0]["rule_id"] is None and rows[0]["target"] == "git status"
+
+
+def test_blocked_call_is_logged_with_rule_id(root, conn):
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",
+        encoding="utf-8")
+    code, _out, _err = handle_hook("pre-tool-use",
+                                   {"tool_name": "Edit", "cwd": str(root),
+                                    "tool_input": {"file_path": str(root / ".env")}})
+    rows = _actions(conn)
+    assert code == 2 and len(rows) == 1
+    assert (rows[0]["decision"], rows[0]["rule_id"]) == ("block", "secrets")
+
+
+def test_target_is_truncated_to_detail_chars(root, conn):
+    _write_cfg(root, "evidence:\n  detail_chars: 10\n")
+    handle_hook("pre-tool-use", {"tool_name": "Bash", "cwd": str(root),
+                                 "tool_input": {"command": "echo " + "x" * 500}})
+    assert _actions(conn)[0]["target"] == "echo xxxxx"
+
+
+def test_evidence_can_be_switched_off(root, conn):
+    _write_cfg(root, "evidence:\n  enabled: false\n")
+    handle_hook("pre-tool-use", {"tool_name": "Bash", "cwd": str(root),
+                                 "tool_input": {"command": "git status"}})
+    assert _actions(conn) == []
+
+
+def test_broken_trail_never_turns_block_into_allow(root, monkeypatch):
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",
+        encoding="utf-8")
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(hooks_mod.report, "record_action", boom)
+    code, _out, err = handle_hook("pre-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root),
+                                   "tool_input": {"file_path": str(root / ".env")}})
+    assert code == 2 and "blocked this" in err

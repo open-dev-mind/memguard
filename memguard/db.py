@@ -193,6 +193,26 @@ CREATE TABLE IF NOT EXISTS embedding_cache (
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (hash, model)
 );
+
+-- Evidence trail: every guarded tool call, not just the blocked ones.
+-- rule_events answers "which rules earn their keep"; it is silent about what
+-- an agent was allowed to do, so today a session that broke nothing leaves no
+-- record at all. The hook_heartbeat comment above rejects a write on this path
+-- as a latency tax — measured 2026-08-07 on this repo, the tax is 12 ms median
+-- against a 466 ms hook call and a 750 ms doctor gate, i.e. ~2.5%. Unlike the
+-- heartbeat (redundant proof-of-life, inferable from rule_events), the record
+-- of allowed actions exists nowhere else, so it buys what it costs.
+-- `target` is truncated by evidence.detail_chars and can still contain
+-- whatever the agent typed - treat this table as sensitive as the shell it logs.
+CREATE TABLE IF NOT EXISTS action_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    tool         TEXT NOT NULL,
+    decision     TEXT NOT NULL,            -- allow|block
+    rule_id      TEXT,                     -- set when a rule blocked the call
+    target       TEXT,                     -- file path / truncated command
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_action_log_created ON action_log (created_at);
 """
 
 

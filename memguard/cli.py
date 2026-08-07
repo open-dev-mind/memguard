@@ -461,6 +461,15 @@ def gc(older, zero_roi, min_injections, do_delete) -> None:
         raise click.BadParameter(f"invalid age '{older}' (use e.g. 90d, 2w, 6m)")
     days = int(m.group(1)) * {"d": 1, "w": 7, "m": 30}[m.group(2).lower()]
     conn = _project_conn()
+    if do_delete:
+        from memguard import report as report_mod  # noqa: PLC0415
+
+        # The evidence trail ages out on its own clock (evidence.retention_days),
+        # not --older-than: it is a log, not a memory, and nobody previews a log.
+        pruned = report_mod.prune_actions(
+            conn, int(load_config()["evidence"].get("retention_days", 30)))
+        if pruned:
+            click.echo(f"pruned {pruned} action_log row(s)")
     reasons: dict[int, list[str]] = {}
     for r in mem.gc_candidates(conn, days):
         reasons.setdefault(r["id"], []).append("age")

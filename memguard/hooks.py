@@ -29,11 +29,10 @@ EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
 
 # Heartbeat only these — they already touch the DB on every call regardless
 # (session/prompt/stop/compact handlers all open a connection), so recording
-# a proof-of-life row is free. pre-tool-use/post-tool-use fire on every
-# guarded tool call and are deliberately excluded: doctor gates their latency
-# (hook latency check), and an allowed call does zero DB I/O today — adding
-# one here would tax exactly the metric that gate protects. Their liveness is
-# already inferred indirectly via rule_events when a rule actually fires.
+# a proof-of-life row is free. pre-tool-use/post-tool-use stay excluded, but
+# the reason has narrowed: since the evidence trail (action_log) that path is
+# no longer DB-free, so the argument is now redundancy, not latency — a
+# heartbeat row would restate what action_log already proves on every call.
 _HEARTBEAT_EVENTS = {"session-start", "user-prompt-submit", "stop", "pre-compact"}
 
 
@@ -62,6 +61,29 @@ def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> N
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - reporting must not affect enforcement
+        pass
+
+
+def _record_action(root: Optional[Path], payload: dict, decision: str,
+                   reason: Optional[str], cfg: dict) -> None:
+    """Evidence trail for one guarded tool call. Guarded like `_record_rule_fires`:
+    the verdict is already made when this runs, and a failed log must never
+    change it. This is the one write on the pre-tool-use path — see the
+    action_log comment in db.py for why it is worth its latency."""
+    evidence = cfg.get("evidence") or {}
+    if not evidence.get("enabled", True):
+        return
+    try:
+        limit = int(evidence.get("detail_chars", 200))
+        target = report.action_target(payload.get("tool_input") or {}, limit)
+        conn = _connect(root)
+        try:
+            report.record_action(conn, payload.get("tool_name") or "?", decision,
+                                 rule_id=rules.rule_id_of(reason) if reason else None,
+                                 target=target)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the trail must not affect enforcement
         pass
 
 
@@ -579,12 +601,15 @@ def handle_hook(event: str, payload: dict,
         root = _root_for(payload)
         _record_heartbeat(root, event, client)
         if event == "pre-tool-use":
-            allow_self = bool(load_config(root)["rules"].get("allow_self_edit", False))
+            cfg = load_config(root)
+            allow_self = bool(cfg["rules"].get("allow_self_edit", False))
             reason = rules.check_pre_tool_use(rules.load_rules(root), payload, root=root,
                                               allow_self_edit=allow_self)
             if reason:
                 _record_rule_fires(root, [reason], "block")
+                _record_action(root, payload, "block", reason, cfg)
                 return (2, "", f"MemGuard blocked this: {reason}")
+            _record_action(root, payload, "allow", None, cfg)
             return (0, "", "")
         if event == "post-tool-use":
             notes = rules.run_post_tool_use(rules.load_rules(root), payload)

@@ -25,6 +25,41 @@ def record_rule_event(conn: sqlite3.Connection, rule_id: str, kind: str) -> None
     conn.commit()
 
 
+# Where the interesting part of a tool call lives, per tool input key. Shell
+# commands and edited paths are what a later "what did it actually do?" asks
+# about; anything else is logged by tool name alone.
+_TARGET_KEYS = ("command", "file_path", "notebook_path", "path")
+
+
+def action_target(tool_input: dict, limit: int) -> Optional[str]:
+    """The one field worth keeping from a tool call, truncated to *limit*."""
+    for key in _TARGET_KEYS:
+        val = tool_input.get(key)
+        if isinstance(val, str) and val:
+            flat = " ".join(val.split())
+            return flat[:limit] if limit > 0 else flat
+    return None
+
+
+def record_action(conn: sqlite3.Connection, tool: str, decision: str, *,
+                  rule_id: Optional[str] = None, target: Optional[str] = None) -> None:
+    """Log one guarded tool call — allowed ones too, which is the whole point."""
+    conn.execute(
+        "INSERT INTO action_log (tool, decision, rule_id, target) VALUES (?, ?, ?, ?)",
+        (tool, decision, rule_id, target))
+    conn.commit()
+
+
+def prune_actions(conn: sqlite3.Connection, days: int) -> int:
+    """Drop action_log rows older than *days* (0 keeps everything)."""
+    if days <= 0:
+        return 0
+    cur = conn.execute(
+        "DELETE FROM action_log WHERE created_at < datetime('now', ?)", (f"-{days} days",))
+    conn.commit()
+    return cur.rowcount or 0
+
+
 def _scalar(conn, sql, params=()):
     row = conn.execute(sql, params).fetchone()
     return row[0] if row else 0
@@ -139,12 +174,28 @@ def _rules_section(conn, root: Optional[Path]) -> list[str]:
     return lines
 
 
+def _actions_section(conn) -> list[str]:
+    """What the agent was actually allowed to do — empty until evidence is on."""
+    total = _scalar(conn, "SELECT COUNT(*) FROM action_log")
+    if not total:
+        return []
+    blocked = _scalar(conn, "SELECT COUNT(*) FROM action_log WHERE decision = 'block'")
+    since = _scalar(conn, "SELECT MIN(created_at) FROM action_log")
+    lines = [f"Actions: {total} guarded call(s) since {since} ({blocked} blocked)"]
+    lines.append("  by tool: " + ", ".join(
+        f"{r['tool']}:{r['n']}" for r in conn.execute(
+            "SELECT tool, COUNT(*) AS n FROM action_log "
+            "GROUP BY tool ORDER BY n DESC LIMIT 8")))
+    return lines
+
+
 def build_report(conn: sqlite3.Connection, root: Optional[Path],
                  user_conn: Optional[sqlite3.Connection] = None) -> str:
     """Project report; when *user_conn* is given, the ~/.memguard store is
     summarised too (memory + recall; rules stay project-only)."""
     sections = [_memory_section(conn), _recall_section(conn), _roi_section(conn),
-                _stale_active_section(conn, root), _rules_section(conn, root)]
+                _stale_active_section(conn, root), _rules_section(conn, root),
+                _actions_section(conn)]
     if user_conn is not None:
         sections.append(_memory_section(user_conn, "User memory"))
         sections.append(_recall_section(user_conn, "User recall"))
