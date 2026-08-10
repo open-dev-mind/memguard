@@ -16,11 +16,12 @@ context:
 consult:                # konsultacja panelowa (narzędzie consult / memguard consult)
   enabled: true
   panel:                # provider/model-id; płatne wpisy to Twoja decyzja, podjęta tutaj
-    - nvidia/deepseek-ai/deepseek-v4-flash
+    - nvidia/deepseek-ai/deepseek-v4-flash-0731
     - nvidia/z-ai/glm-5.2
-    - nvidia/minimaxai/minimax-m2.7
-    - moonshot/kimi-k3            # płatny (KIMI_API_KEY); myśli ~3-4 min, najlepsze recenzje
-    - gemini/gemini-3.5-flash     # płatny (GEMINI_API_KEY); szybki
+    - nvidia/minimaxai/minimax-m3   # następca m2.7 (EOL 2026-07-27); "Preview" u dostawcy
+    - moonshot/kimi-k3              # płatny (KIMI_API_KEY); myśli ~3-4 min, najlepsze recenzje
+    - gemini/gemini-3.6-flash       # płatny (GEMINI_API_KEY); ~2 s, najnowszy flash
+    - gemini/gemini-3.1-pro-preview # płatny; drugi mocny rozumujący obok kimi, 25 RPM / 250 RPD  
   max_tokens: 16000
   timeout_s: 480        # modele rozumujące potrafią myśleć minutami
   models_ttl_h: 24      # cache katalogu modeli (memguard models)
