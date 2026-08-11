@@ -365,3 +365,61 @@ def test_similar_surfaces_candidate_pair(root):
     assert r.exit_code == 0
     assert f"#{a}" in r.output and f"#{b}" in r.output
     assert "memguard supersede" in r.output
+
+
+def test_show_and_search_survive_a_legacy_locale(tmp_path):
+    """Memory content is text this project did not author. `review` and
+    `models` each got the UTF-8 fix only after breaking in production;
+    `show`/`search` print the same kind of text and never had it, so the fix
+    now lives in the group callback and covers every command at once."""
+    import os
+    import subprocess
+    import sys
+
+    from memguard import db as db_mod
+    from memguard import memory as mem_mod
+
+    (tmp_path / ".memguard").mkdir()
+    conn = db_mod.connect(tmp_path / ".memguard" / "memory.db")
+    # U+2011 is exactly what aborted `models`; cp1250 cannot encode it
+    mem_mod.add_memory(conn, "przełącz na żółty tryb NVIDIA\u2011Nemotron (ąćęłńóśźż)",
+                       "decision", cfg={"embedding": {"provider": "none"}}, embed=False)
+    conn.close()
+    env = {**os.environ, "PYTHONIOENCODING": "cp1250",
+           "MEMGUARD_HOME": str(tmp_path / "mg-home")}
+    for args in (["show", "1"], ["search", "żółty", "--mode=fts"]):
+        r = subprocess.run([sys.executable, "-m", "memguard", *args],
+                           capture_output=True, cwd=tmp_path, env=env, timeout=60)
+        assert r.returncode == 0, (args, r.stderr.decode("utf-8", "replace"))
+        assert "żółty tryb NVIDIA\u2011Nemotron".encode() in r.stdout, args
+
+
+def test_annotate_command_fixes_metadata_and_refuses_bad_type(root, conn):
+    from memguard import memory as mem_mod
+
+    mem_mod.add_memory(conn, "presence in the catalog does not mean callable",
+                       "bugfix", cfg={"embedding": {"provider": "none"}}, embed=False)
+    runner = CliRunner()
+    bad = runner.invoke(cli, ["annotate", "1", "--type", "failure"])
+    assert bad.exit_code != 0 and "intent" in bad.output
+
+    ok = runner.invoke(cli, ["annotate", "1", "--type", "failure",
+                             "--intent", "how to pick a model from the catalog",
+                             "--anchor", "memguard/llm.py"])
+    assert ok.exit_code == 0, ok.output
+    row = mem_mod.get_memory(conn, 1)
+    assert row["type"] == "failure" and row["anchor"] == "memguard/llm.py"
+
+
+def test_annotate_warns_about_an_anchor_matching_nothing(root, conn):
+    from memguard import memory as mem_mod
+
+    mem_mod.add_memory(conn, "a fact", "decision",
+                       cfg={"embedding": {"provider": "none"}}, embed=False)
+    res = CliRunner().invoke(cli, ["annotate", "1", "--anchor", "nope/gone.py"])
+    assert res.exit_code == 0 and "matches nothing" in res.output
+
+
+def test_annotate_needs_something_to_change(root, conn):
+    res = CliRunner().invoke(cli, ["annotate", "1"])
+    assert res.exit_code != 0 and "nothing to change" in res.output

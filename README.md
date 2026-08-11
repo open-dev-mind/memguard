@@ -230,6 +230,8 @@ memguard add --from-file PLAN.md --type=decision            # zrzut planu przed 
 memguard search "auth" --mode=hybrid                        # co pamiętamy o auth? (projekt + user)
 memguard search "auth" --scope=project                      # tylko pamięć tego repo
 memguard show 12                                            # pełna treść wpisu #12 (--scope=user dla ~/.memguard)
+memguard annotate 12 --anchor="src/db.py" --intent="jak…"   # popraw metadane istniejącego wpisu (nie treść)
+memguard annotate 12 --type=failure --intent="jak zrobić X" # przeklasyfikuj na wiedzę negatywną
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
@@ -264,6 +266,12 @@ osobną, wyżej ważoną kolumną indeksu FTS, więc niesie wyszukiwanie; a że 
 
 > `bugfix` a `failure`: pierwszy mówi „tak to naprawiliśmy", drugi „tędy nie ma
 > drogi i oto dlaczego". Oba oszczędzają pracę, ale tylko drugi jej zapobiega.
+
+Kotwicę, intencję i typ istniejącego wpisu poprawia `memguard annotate <id>` —
+osobno od treści, bo przepisanie samego faktu to robota dla `supersede` (i wtedy
+historia zostaje), a metadane decydują wyłącznie o tym, czy wpis da się w ogóle
+**znaleźć**. Zmiana intencji unieważnia wektor (intencja stoi na początku
+embedowanego pasażu), więc komenda od razu go przelicza.
 
 **Dwa zakresy pamięci.** Domyślnie wspomnienie trafia do pamięci **projektu**
 (`<repo>/.memguard/`, współdzielonej z zespołem). `--scope=user` zapisuje je do

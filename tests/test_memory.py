@@ -456,3 +456,65 @@ def test_reembed_leaves_short_entries_alone(conn, monkeypatch):
     monkeypatch.setattr(memory, "embed_texts", _vecs_by_first_word)
     memory.add_memory(conn, "alpha short fact", "decision", cfg=cfg)
     assert memory.reembed(conn, cfg=cfg) == (0, 0)
+
+
+# --- annotate: fixing the metadata that decides findability -----------------
+
+def test_annotate_sets_anchor_and_intent(conn, cfg):
+    mid, _ = _add(conn, "pool_size must stay 1", cfg=cfg)
+    row = memory.annotate(conn, mid, anchor="src/db.py",
+                          intent="how to run an async pool on SQLite")
+    assert row["anchor"] == "src/db.py"
+    assert row["intent"] == "how to run an async pool on SQLite"
+
+
+def test_annotate_leaves_unmentioned_fields_alone(conn, cfg):
+    mid, _ = _add(conn, "a fact", cfg=cfg, anchor="a.py", intent="how to a")
+    row = memory.annotate(conn, mid, mtype="convention")
+    assert (row["type"], row["anchor"], row["intent"]) == ("convention", "a.py", "how to a")
+
+
+def test_annotate_can_clear_a_field(conn, cfg):
+    mid, _ = _add(conn, "a fact", cfg=cfg, anchor="gone.py")
+    assert memory.annotate(conn, mid, anchor="")["anchor"] is None
+
+
+def test_annotate_refuses_failure_without_intent(conn, cfg):
+    """Same rule as a fresh write - the two paths must not disagree."""
+    mid, _ = _add(conn, "this approach broke CI", cfg=cfg)
+    with pytest.raises(ValueError, match="intent"):
+        memory.annotate(conn, mid, mtype="failure")
+
+
+def test_annotate_promotes_a_bugfix_to_failure_with_an_intent(conn, cfg):
+    mid, _ = _add(conn, "presence in the catalog does not mean callable",
+                  "bugfix", cfg)
+    row = memory.annotate(conn, mid, mtype="failure",
+                          intent="how to pick a model from the vendor catalog")
+    assert row["type"] == "failure" and row["intent"]
+
+
+def test_annotate_drops_the_vector_when_the_intent_changes(conn, monkeypatch):
+    """The intent leads the embedded passage, so the old vector describes text
+    that no longer exists; the row goes back on reembed's path."""
+    monkeypatch.setattr(memory, "embed_texts", lambda texts, **kw: [[1.0, 0.0]] * len(texts))
+    cfg = {"embedding": {"provider": "local"}}
+    mid, _ = memory.add_memory(conn, "x" * 2500, "decision", cfg=cfg)
+    assert conn.execute("SELECT COUNT(*) AS n FROM memory_chunks").fetchone()["n"] > 0
+    memory.annotate(conn, mid, intent="how to do the thing")
+    row = memory.get_memory(conn, mid)
+    assert row["embedding"] is None
+    assert conn.execute("SELECT COUNT(*) AS n FROM memory_chunks").fetchone()["n"] == 0
+
+
+def test_annotate_keeps_the_vector_when_only_the_anchor_changes(conn, monkeypatch):
+    monkeypatch.setattr(memory, "embed_texts", lambda texts, **kw: [[1.0, 0.0]] * len(texts))
+    mid, _ = memory.add_memory(conn, "a fact", "decision",
+                               cfg={"embedding": {"provider": "local"}})
+    memory.annotate(conn, mid, anchor="src/x.py")
+    assert memory.get_memory(conn, mid)["embedding"] is not None
+
+
+def test_annotate_unknown_id_is_an_error(conn):
+    with pytest.raises(ValueError, match="no memory"):
+        memory.annotate(conn, 999, anchor="x.py")

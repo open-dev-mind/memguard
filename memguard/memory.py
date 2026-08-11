@@ -315,6 +315,59 @@ def _nearest_active(conn, qvec, *, project: Optional[str] = None,
     return best
 
 
+_UNSET = object()  # "argument not given", so None can mean "clear this field"
+
+
+def annotate(
+    conn: sqlite3.Connection,
+    mid: int,
+    *,
+    anchor=_UNSET,
+    intent=_UNSET,
+    mtype=_UNSET,
+    warn: Optional[Callable[[str], None]] = None,
+) -> sqlite3.Row:
+    """Fix a stored memory's metadata: anchor, intent, type. Returns the row.
+
+    Content is deliberately NOT editable here — rewriting a fact is what
+    `supersedes` is for, and that keeps the history. Metadata is different in
+    kind: the anchor and the intent are how a memory gets *found*, and
+    realising later that one is missing should not cost a new entry plus a
+    superseding chain. Backfilling those across an existing store otherwise
+    means hand-written SQL, which is how metadata silently stays wrong.
+
+    Same validation as a fresh write, so the two paths cannot disagree. When
+    the intent changes the stored vector describes the old text (the intent
+    leads the embedded passage), so it is dropped and the row goes back on
+    `reembed`'s "missing a vector" path — the caller decides when to pay for
+    that call.
+    """
+    row = get_memory(conn, mid)
+    if row is None:
+        raise ValueError(f"no memory #{mid} in this store")
+    new_type = row["type"] if mtype is _UNSET else mtype
+    new_intent = (row["intent"] if intent is _UNSET
+                  else ((intent or "").strip() or None))
+    new_anchor = (row["anchor"] if anchor is _UNSET
+                  else ((anchor or "").strip() or None))
+    if new_type not in MEMORY_TYPES:
+        raise ValueError(f"unknown type '{new_type}' (one of: {', '.join(MEMORY_TYPES)})")
+    if new_type in _NEEDS_INTENT and not new_intent:
+        raise ValueError(
+            f"a '{new_type}' memory needs an intent - pass --intent with the goal "
+            "someone would state before walking into this dead end")
+    if new_intent and warn and _NEGATED_INTENT_RE.search(new_intent):
+        warn("intent reads like a prohibition; it is the search surface, so it "
+             "should name the goal ('how to X'), not the verdict ('do not X')")
+    conn.execute("UPDATE memories SET type = ?, intent = ?, anchor = ? WHERE id = ?",
+                 (new_type, new_intent, new_anchor, mid))
+    if new_intent != row["intent"]:
+        conn.execute("UPDATE memories SET embedding = NULL WHERE id = ?", (mid,))
+        conn.execute("DELETE FROM memory_chunks WHERE memory_id = ?", (mid,))
+    conn.commit()
+    return get_memory(conn, mid)
+
+
 def mark_supersedes(conn: sqlite3.Connection, new_id: int, old_id: int) -> None:
     """Record after the fact that memory #new_id supersedes #old_id."""
     conn.execute("UPDATE memories SET supersedes_id = ? WHERE id = ?", (old_id, new_id))

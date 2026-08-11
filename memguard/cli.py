@@ -3,6 +3,7 @@
 Subcommands:
   init     — wire memory + rules into a project (idempotent)
   add / search / context / stats / reembed / gc — work with memory by hand
+  annotate — fix an existing memory's anchor / intent / type
   similar  — read-only diagnostic: candidate pairs worth a manual supersede
   consult  — fan a question out to the configured model panel
   models   — list free models usable in consult panels
@@ -30,6 +31,7 @@ from memguard.hooks import EVENTS, handle_hook
 @click.version_option(__version__, prog_name="memguard")
 def cli() -> None:
     """MemGuard — shared project memory for AI CLIs + hard-enforced rules."""
+    _force_utf8_stdio()
     load_dotenv()
 
 
@@ -212,7 +214,6 @@ def models(refresh) -> None:
     """List free models (OpenRouter + NVIDIA NIM) usable in consult panels."""
     from memguard import llm  # noqa: PLC0415
 
-    _force_utf8_stdio()  # catalog notes are vendor text: U+2011, dashes, quotes
     try:
         rows = llm.list_models(load_config(), refresh=refresh)
     except llm.LLMError as exc:
@@ -266,6 +267,59 @@ def search(query, mode, limit, mtype, project, scope) -> None:
         return
     for r in rows:
         click.echo(f"({r['scope']}) #{r['id']:<4} [{r['type']}] " + mem.display(r))
+
+
+@cli.command()
+@click.argument("mid", type=int)
+@click.option("--anchor", default=None,
+              help="Tie it to code (glob or 'grep:PATTERN'); '' clears the anchor.")
+@click.option("--intent", default=None,
+              help="The goal it answers, as asked beforehand; '' clears it.")
+@click.option("--type", "mtype", type=click.Choice(mem.MEMORY_TYPES), default=None)
+@click.option("--scope", type=click.Choice(["project", "user"]), default="project",
+              help="Which store the id lives in (ids are per-store).")
+def annotate(mid, anchor, intent, mtype, scope) -> None:
+    """Fix an existing memory's anchor / intent / type.
+
+    For the metadata that decides whether a memory is ever FOUND. The text
+    itself is not editable: rewriting a fact is what `supersede` is for, and
+    that keeps the history.
+    """
+    from memguard import doctor as doctor_mod  # noqa: PLC0415
+    from memguard import scopes  # noqa: PLC0415
+
+    unset = mem._UNSET
+    if anchor is None and intent is None and mtype is None:
+        raise click.ClickException("nothing to change: pass --anchor, --intent or --type")
+    conn = scopes.write_conn(db.find_root() if scope == "user" else _project_root(), scope)
+    try:
+        row = mem.annotate(
+            conn, mid,
+            anchor=unset if anchor is None else anchor,
+            intent=unset if intent is None else intent,
+            mtype=unset if mtype is None else mtype,
+            warn=lambda m: click.echo(f"[warn] {m}", err=True))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"#{row['id']} [{row['type']}] " + mem.display(row)[:80])
+    root = _project_root() if scope == "project" else None
+    if row["anchor"] and root is not None and doctor_mod.anchor_orphaned(root, row["anchor"]):
+        click.echo(f"[warn] anchor '{row['anchor']}' matches nothing in the tree - "
+                   "it will never surface and `doctor` will flag it", err=True)
+    if row["embedding"] is None:
+        # the intent changed, so the stored vector described the old text
+        from memguard.embed import EmbedError, resolve_provider  # noqa: PLC0415
+        if resolve_provider(load_config()) == "none":
+            click.echo("[warn] no embedding provider - run `memguard reembed` "
+                       "once one is configured", err=True)
+        else:
+            try:
+                updated, _total = mem.reembed(conn, cfg=load_config())
+                click.echo(f"re-embedded {updated} memorie(s)")
+            except EmbedError as exc:
+                click.echo(f"[warn] re-embedding failed ({exc}); "
+                           "run `memguard reembed` later", err=True)
+    conn.close()
 
 
 @cli.command()
@@ -581,21 +635,22 @@ def questions_close(qid) -> None:
 # --------------------------------------------------------------------------- #
 
 def _force_utf8_stdio() -> None:
-    """Machine-to-machine channels (MCP serve, hooks) speak UTF-8 both ways.
+    """Every command speaks UTF-8, because almost every command prints text
+    this project did not author.
+
     Without this, Windows decodes stdio in the console codepage (cp1250 on
     Polish systems): UTF-8 payloads from the AI CLI get mangled BEFORE the
     JSON parse, so non-ASCII memory content is stored corrupted — and hook
     stdout written in cp1250 is read back by the CLI as UTF-8 garbage.
 
-    Most human-facing commands stay untouched: a real Windows console gets
-    correct Unicode I/O from Python regardless of codepage (PEP 528), so
-    forcing this would be redundant there. The exceptions are the commands
-    that print text this project did not author — `review` (transcript
-    content) and `models` (vendor catalog notes). Those get viewed through
-    pipes/terminal wrappers that DON'T get PEP 528's console-API path
-    (redirected output, some terminal emulators), where the legacy codepage
-    fallback still mangles them; for `models` a single U+2011 in a vendor
-    note was enough to abort the listing mid-way (see memory #30)."""
+    This started as a fix for the machine-to-machine channels (serve, hooks),
+    then had to be added to `review`, then to `models`, and would have been
+    missed again on `annotate` — the same bug four times, because "which
+    commands print foreign text?" is answered wrong every time. It is not
+    worth deciding per command: memory content, handoffs, questions, vendor
+    catalogs and transcripts are all text we do not control, and a real
+    console gets correct Unicode I/O anyway (PEP 528), so forcing it there
+    changes nothing. Applied once in the group callback instead."""
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -670,7 +725,6 @@ def review(scan, accept_id, mtype, reject_id, reject_all) -> None:
     """Review passively captured memory candidates (nothing saves without you)."""
     from memguard import capture  # noqa: PLC0415
 
-    _force_utf8_stdio()  # candidate text is real transcript content, often non-ASCII
     root = _project_root()
     conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     expired = capture.expire_stale(conn)
