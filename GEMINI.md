@@ -9,6 +9,17 @@ Persistent project memory via the `memguard` MCP server (`memory_query`,
   three calls) the moment you: fix a non-obvious bug (save the root cause),
   choose a library/architecture (save the decision + why), establish a
   convention, or the user states a preference.
+- SAVE THE DEAD ENDS TOO, as `type: failure` with an `intent`: an approach
+  that broke, an option you ruled out, a fix that made it worse. Save it even
+  though the task ended well — what it cost you to rule out is what the next
+  agent pays again. `intent` is the goal phrased affirmatively, the way
+  someone would ask BEFORE knowing ("how to mock the filesystem in CI"), not
+  the verdict: it is the field search matches, and nobody ever searches for
+  "what does not work".
+- Tie a memory about specific code to it with `anchor` (path/glob, or
+  `grep:<regex>`): editing a matching file replays the memory to whoever
+  works on it later, which is the only way a dead end reaches someone who
+  never thought to search for it.
 - Do NOT save what the code, config or git history already shows.
   Memory is shared by all AI tools working on this project.
 - When a fact you're saving updates or contradicts an existing one — or

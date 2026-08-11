@@ -155,6 +155,12 @@ def embed_passages_cached(conn: Optional[sqlite3.Connection], texts: list[str], 
         fresh = fn([texts[i] for i in missing], input_type="passage", cfg=cfg)
         if fresh is None:
             return None  # provider unavailable - same degradation as embed_texts
+        if len(fresh) != len(missing):
+            # a short response used to surface as a KeyError out of the cache
+            # lookup below, which callers do not catch - so a provider hiccup
+            # lost the whole write instead of storing it without a vector
+            raise EmbedError(
+                f"provider returned {len(fresh)} embedding(s) for {len(missing)} input(s)")
         for i, vec in zip(missing, fresh):
             cached[hashes[i]] = vec
             conn.execute(

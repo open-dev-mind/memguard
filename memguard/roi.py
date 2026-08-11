@@ -30,7 +30,7 @@ from typing import Callable, Optional
 
 from memguard.tokens import count_tokens
 
-_BLOCK_RE = re.compile(r"<memguard-recall>(.*?)</memguard-recall>", re.S)
+_BLOCK_RE = re.compile(r"<memguard-(recall|anchor)>(.*?)</memguard-\1>", re.S)
 _ITEM_RE = re.compile(r"^- (\[user\] )?#(\d+) ")
 
 # Words too generic to prove the assistant used *this* memory.
@@ -79,12 +79,44 @@ def _overlaps(content: str, blob: str) -> bool:
     return hits >= min(_OVERLAP_NEED, len(toks))
 
 
+def _injection_texts(entry: dict) -> list[str]:
+    """Every place an injected memguard block can sit in a transcript entry.
+
+    SessionStart/UserPromptSubmit injections arrive as `attachment` entries.
+    The PostToolUse anchor block does not: exit 2 puts it on the tool's error
+    result, which lands as a `tool_result` on a user-role entry — so both
+    shapes have to be read or that channel would never appear in ROI at all.
+    A user-role entry's plain text is deliberately NOT read: that is the
+    user's own prompt, and a prompt quoting a block is not an injection.
+    """
+    etype = entry.get("type")
+    if etype == "attachment":
+        return [str((entry.get("attachment") or {}).get("content") or "")]
+    if etype != "user":
+        return []
+    content = (entry.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return []
+    out: list[str] = []
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
+            continue
+        inner = block.get("content")
+        if isinstance(inner, str):
+            out.append(inner)
+        elif isinstance(inner, list):
+            out += [str(b.get("text") or "") for b in inner
+                    if isinstance(b, dict) and b.get("type") == "text"]
+    return out
+
+
 def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
     """(scope, memory_id) -> {injected, used, tokens} for one session transcript.
 
-    Injections come from hook `attachment` entries carrying a
-    `<memguard-recall>` block (only 0.3.0+ blocks carry `#id`; older ones are
-    unattributable and skipped). Usage signals come from `assistant` entries.
+    Injections come from the hook blocks a transcript carries — `<memguard-recall>`
+    on an attachment, `<memguard-anchor>` on a tool result (only 0.3.0+ blocks
+    carry `#id`; older ones are unattributable and skipped), so both retrieval
+    channels are costed the same way. Usage signals come from `assistant` entries.
     Order inside the session is deliberately ignored: one flat pass, and a
     memory_get anywhere in the session counts for an injection anywhere.
     """
@@ -99,19 +131,19 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
         if not isinstance(entry, dict):
             continue
         etype = entry.get("type")
-        if etype == "attachment":
-            content = (entry.get("attachment") or {}).get("content") or ""
-            if "<memguard-recall>" not in content:
-                continue
-            for block in _BLOCK_RE.findall(content):
-                for line in block.splitlines():
-                    m = _ITEM_RE.match(line.strip("\r"))
-                    if not m:
-                        continue
-                    key = ("user" if m.group(1) else "project", int(m.group(2)))
-                    rec = inj.setdefault(key, {"injected": 0, "tokens": 0})
-                    rec["injected"] += 1
-                    rec["tokens"] += count_tokens(line)
+        if etype in ("attachment", "user"):
+            for content in _injection_texts(entry):
+                if "<memguard-" not in content:
+                    continue
+                for _tag, block in _BLOCK_RE.findall(content):
+                    for line in block.splitlines():
+                        m = _ITEM_RE.match(line.strip("\r"))
+                        if not m:
+                            continue
+                        key = ("user" if m.group(1) else "project", int(m.group(2)))
+                        rec = inj.setdefault(key, {"injected": 0, "tokens": 0})
+                        rec["injected"] += 1
+                        rec["tokens"] += count_tokens(line)
         elif etype == "assistant":
             content = (entry.get("message") or {}).get("content")
             if isinstance(content, str):

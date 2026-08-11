@@ -250,3 +250,30 @@ def test_work_state_handles_block_content_and_garbage():
     st = roi.work_state(["garbage", prompt])
     assert st["last_prompt"] == "block prompt"
     assert st["files"] == [] and st["started_at"] == ""
+
+
+# --- the anchor channel rides a tool_result, not an attachment --------------
+
+def _anchor_tool_result(*item_lines):
+    block = ("<memguard-anchor>The edit to src/db.py went through. Memory "
+             "anchored to this file:\n" + "\n".join(item_lines) + "\n</memguard-anchor>")
+    return json.dumps({"type": "user",
+                       "message": {"role": "user",
+                                   "content": [{"type": "tool_result", "is_error": True,
+                                                "content": block}]}})
+
+
+def test_parse_counts_anchor_injections_from_tool_results():
+    lines = [_anchor_tool_result("- #7 [bugfix] pool_size must stay 1"),
+             _assistant_text("keeping pool_size at 1 as recorded")]
+    out = roi.parse_transcript(lines, lambda _s, _m: "pool_size must stay 1 always")
+    assert out[("project", 7)]["injected"] == 1
+    assert out[("project", 7)]["tokens"] > 0
+
+
+def test_user_prompt_quoting_a_block_is_not_an_injection():
+    """A prompt that pastes a memguard block must not inflate the cost side."""
+    quoted = json.dumps({"type": "user", "message": {
+        "role": "user",
+        "content": "look at <memguard-recall>\n- #7 [decision] x\n</memguard-recall>"}})
+    assert roi.parse_transcript([quoted], lambda _s, _m: "x") == {}

@@ -61,6 +61,17 @@ DEFAULTS: dict[str, Any] = {
             "timeout_s": 3,
         },
     },
+    "anchor_recall": {
+        # PostToolUse hook: after an edit, surface the memories anchored to
+        # that file. Per-prompt recall only fires when the *prompt* happens to
+        # resemble the memory; this channel fires on the code being touched,
+        # so a known pitfall reaches the agent even though nobody thought to
+        # search for it. Deduped per session like recall, so a file edited ten
+        # times costs the tokens once.
+        "enabled": True,
+        "budget_tokens": 300,
+        "limit": 2,
+    },
     "session_start": {
         # SessionStart hook: micro-index instead of injecting everything.
         "enabled": True,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from memguard import mcp
+from memguard import db, mcp
 
 
 def _call(conn, method, params=None, msg_id=1):
@@ -210,15 +210,17 @@ def test_memory_add_noop_reports_existing_id(root, conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) AS n FROM memories").fetchone()["n"] == 1
 
 
-def test_memory_add_warns_when_content_exceeds_embedding_limit(root, conn, monkeypatch):
+def test_memory_add_warns_a_long_entry_cannot_be_superseded_piecemeal(root, conn,
+                                                                      monkeypatch):
     from memguard import memory as mem_mod
-    monkeypatch.setattr(mem_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    monkeypatch.setattr(mem_mod, "embed_texts",
+                        lambda texts, **kw: [[1.0, 0.0]] * len(texts))
     cfg = {"embedding": {"provider": "local"}}
     long_content = "decyzja architektoniczna " + "szczegol " * 400
     resp = mcp._dispatch_tool("memory_add", {"content": long_content}, conn, cfg=cfg)
     text = resp["content"][0]["text"]
     assert "Saved memory #" in text
-    assert "embedding limit" in text and "splitting" in text
+    assert "passages" in text and "supersedes" in text
 
 
 def test_serve_roundtrips_utf8_despite_legacy_locale_stdio(tmp_path):
@@ -253,3 +255,50 @@ def test_serve_roundtrips_utf8_despite_legacy_locale_stdio(tmp_path):
     assert "Saved memory #1" in saved["result"]["content"][0]["text"]
     got = next(r for r in replies if r.get("id") == 3)
     assert content in got["result"]["content"][0]["text"]
+
+
+def test_memory_add_accepts_anchor_and_declares_it(root, conn):
+    """The handler always read `anchor`; without it in the schema no MCP
+    client could ever know to send one - which is why almost none did."""
+    props = next(t for t in _call(conn, "tools/list")["result"]["tools"]
+                 if t["name"] == "memory_add")["inputSchema"]["properties"]
+    assert "anchor" in props
+
+    _call(conn, "tools/call",
+          {"name": "memory_add",
+           "arguments": {"content": "the pool must stay at size 1 here",
+                         "anchor": "src/db.py"}})
+    row = db.connect(root / db.DIR_NAME / db.DB_NAME).execute(
+        "SELECT anchor FROM memories ORDER BY id DESC LIMIT 1").fetchone()
+    assert row["anchor"] == "src/db.py"
+
+
+def test_failure_type_needs_intent_and_says_why(root, conn):
+    resp = _call(conn, "tools/call",
+                 {"name": "memory_add",
+                  "arguments": {"content": "mock-fs breaks in the CI container",
+                                "type": "failure"}})
+    assert resp["result"]["isError"] is True
+    assert "intent" in resp["result"]["content"][0]["text"]
+
+
+def test_failure_roundtrip_is_found_by_the_goal(root, conn):
+    _call(conn, "tools/call",
+          {"name": "memory_add",
+           "arguments": {"content": "mock-fs rozjezdza sie z overlayfs",
+                         "type": "failure",
+                         "intent": "how to mock the filesystem in tests"}})
+    found = _call(conn, "tools/call",
+                  {"name": "memory_query",
+                   "arguments": {"query": "how to mock the filesystem"}})
+    text = found["result"]["content"][0]["text"]
+    assert "[failure]" in text and "how to mock the filesystem in tests ->" in text
+
+
+def test_initialize_stamps_the_server_version(root, conn):
+    from memguard import __version__
+    _call(conn, "initialize", {"protocolVersion": "2025-06-18",
+                               "clientInfo": {"name": "claude-code"}})
+    row = conn.execute("SELECT client, version FROM hook_heartbeat "
+                       "WHERE event = 'mcp'").fetchone()
+    assert row["version"] == __version__ and row["client"] == "claude-code"

@@ -14,6 +14,7 @@ Design rules:
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import re
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import Optional
 from memguard import __version__, db, memory, report, roi, rules, scopes, verify, worklog
 from memguard.config import load_config
 from memguard.embed import EmbedError, rerank
+from memguard.rules import _rel_posix  # one definition of "path relative to the repo"
 from memguard.tokens import count_tokens
 
 EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
@@ -240,7 +242,7 @@ _SNIPPET_CHARS = 100
 
 def _recall_line(row: dict, style: str) -> str:
     tag = "" if row["scope"] == "project" else "[user] "
-    content = " ".join(row["content"].split())
+    content = memory.display(row)
     head = f"- {tag}#{row['id']} [{row['type']}] "
     if style != "pointer" or len(content) <= _INLINE_MAX_CHARS:
         return head + content
@@ -442,6 +444,112 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
             pconn.close()
 
 
+# A grep: anchor is matched against the edited file's text; skip files big
+# enough that scanning them on every edit would be felt.
+_ANCHOR_GREP_MAX_BYTES = 200_000
+
+
+def _anchor_matches(anchor: str, path: Path, rel: str, name: str) -> bool:
+    """True when *anchor* points at the file that was just edited.
+
+    Same two anchor forms `doctor.anchor_orphaned` resolves, read in the
+    opposite direction — there the question is "does this anchor still resolve
+    to anything?", here it is "does it resolve to *this* file?":
+      * `grep:<regex>` — a content anchor, matched against the file's text;
+      * anything else — a path glob, matched against the repo-relative path
+        and the bare filename (the idiom `rules.py` uses for its globs), plus
+        a plain equality check for the absolute anchors agents do save.
+    """
+    anchor = (anchor or "").strip()
+    if not anchor:
+        return False
+    if anchor.startswith("grep:"):
+        try:
+            rx = re.compile(anchor[len("grep:"):])
+        except re.error:
+            return False
+        try:
+            if path.stat().st_size > _ANCHOR_GREP_MAX_BYTES:
+                return False
+            return rx.search(path.read_text(encoding="utf-8", errors="ignore")) is not None
+        except OSError:
+            return False
+    pat = anchor.replace("\\", "/")
+    if rel == pat or name == pat or path.as_posix() == pat:
+        return True
+    candidates = [pat, pat[3:]] if pat.startswith("**/") else [pat]
+    return any(fnmatch.fnmatch(rel, c) or fnmatch.fnmatch(name, c) for c in candidates)
+
+
+def anchor_block(root: Optional[Path], payload: dict) -> str:
+    """Path surfacing (PostToolUse): the file just edited is the query.
+
+    Per-prompt recall can only fire when the *prompt* resembles the memory, so
+    a root cause recorded about `db.py` stays silent while the agent quietly
+    rewrites `db.py`. An anchor is the one field tying a memory to a place in
+    the code; matched against the edited path it delivers that memory without
+    anyone having to think of searching for it — which is exactly the case
+    where negative knowledge ("we tried this, it breaks X") gets lost today.
+
+    Pointer style and the session dedup are load-bearing: a file edited ten
+    times in a session costs the tokens once, and the agent pulls the full
+    text through `memory_query` only when the snippet looks relevant.
+    """
+    cfg = load_config(root)["anchor_recall"]
+    if not cfg.get("enabled", True) or root is None:
+        return ""
+    if (payload.get("tool_name") or "") not in rules.EDIT_TOOLS:
+        return ""
+    tin = payload.get("tool_input") or {}
+    fp = tin.get("file_path") or tin.get("notebook_path") or ""
+    if not fp:
+        return ""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return ""
+    try:
+        rows = memory.anchored(conn, active_only=True)
+        if not rows:
+            return ""
+        path = Path(fp)
+        rel = _rel_posix(fp, payload.get("cwd") or str(root))
+        hits = [r for r in rows if _anchor_matches(r["anchor"], path, rel, path.name)]
+        session_id = str(payload.get("session_id") or "")
+        if session_id:
+            # shares the recall dedup table on purpose: a memory already
+            # injected by prompt recall this session must not arrive twice
+            # through the other channel, and vice versa
+            seen = memory.recalled(conn, session_id)
+            hits = [r for r in hits if ("project", r["id"]) not in seen]
+        if not hits:
+            return ""
+        budget = int(cfg.get("budget_tokens", 300))
+        header = (f"<memguard-anchor>The edit to {rel} went through. Memory "
+                  f"anchored to this file (check it before building on this change):")
+        used = count_tokens(header)
+        lines, kept = [header], []
+        for r in hits[:int(cfg.get("limit", 2))]:
+            row = dict(r)
+            row["scope"] = "project"
+            line = _recall_line(row, "pointer")
+            tokens = count_tokens(line)
+            if used + tokens > budget:
+                continue
+            used += tokens
+            lines.append(line)
+            kept.append(("project", r["id"]))
+        if not kept:
+            return ""
+        if session_id:
+            memory.log_recall(conn, session_id, kept)
+        memory.touch(conn, [mid for _scope, mid in kept])
+        lines.append("</memguard-anchor>")
+        return "\n".join(lines)
+    finally:
+        conn.close()
+
+
 # recall_log sentinel marking "this session was already nudged" — rides the
 # existing per-session dedup table instead of adding a one-column table.
 _NUDGE_KEY = ("nudge", 0)
@@ -615,7 +723,17 @@ def handle_hook(event: str, payload: dict,
             notes = rules.run_post_tool_use(rules.load_rules(root), payload)
             if notes:
                 _record_rule_fires(root, notes, "after_edit")
-            return (0, "", "\n".join(notes))
+            block = anchor_block(root, payload)
+            parts = [*notes, block] if block else notes
+            if parts:
+                # exit 2 is the only PostToolUse channel whose text reaches the
+                # model — stdout on exit 0 lands in the transcript the agent
+                # never sees. That applied to the after-edit notes too: a
+                # formatter that failed on the file just written was reported
+                # to nobody. The tool has already run, so this warns, never
+                # blocks; notes are only produced when something went wrong.
+                return (2, "", "\n".join(parts))
+            return (0, "", "")
         if event == "stop":
             reason = rules.check_stop(rules.load_rules(root), payload)
             if reason:

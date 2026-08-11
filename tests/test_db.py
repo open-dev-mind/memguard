@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from memguard import db
@@ -68,3 +70,37 @@ def test_vector_roundtrip_and_cosine():
     assert db.cosine([1, 0], [0, 1]) == pytest.approx(0.0)
     assert db.cosine([], [1.0]) == 0.0
     assert db.cosine([1.0, 2.0], [1.0]) == 0.0
+
+
+def test_migrates_single_column_fts_and_keeps_old_rows_indexed(tmp_path):
+    """fts5 has no ADD COLUMN, so the index is dropped and rebuilt — a
+    pre-intent store must come out searchable, not empty."""
+    path = tmp_path / ".memguard" / "memory.db"
+    path.parent.mkdir()
+    old = sqlite3.connect(str(path))
+    old.executescript(
+        "CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "type TEXT NOT NULL DEFAULT 'decision', content TEXT NOT NULL, project TEXT, "
+        "tags TEXT, embedding BLOB, created_at TEXT NOT NULL DEFAULT (datetime('now')), "
+        "accessed_at TEXT, access_count INTEGER NOT NULL DEFAULT 0);"
+        "CREATE VIRTUAL TABLE memories_fts USING fts5("
+        "content, content='memories', content_rowid='id');"
+        "CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN "
+        "INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content); END;")
+    old.execute("INSERT INTO memories (content) VALUES ('the retry loop deadlocks')")
+    old.commit()
+    old.close()
+
+    conn = db.connect(path)
+    assert {r["name"] for r in conn.execute("PRAGMA table_info(memories_fts)")} == {
+        "content", "intent"}
+    assert conn.execute(
+        "SELECT rowid FROM memories_fts WHERE memories_fts MATCH 'deadlocks'"
+    ).fetchone()["rowid"] == 1
+    # and the rebuilt triggers keep feeding both columns
+    conn.execute("INSERT INTO memories (content, intent) VALUES ('x', 'how to vacuum')")
+    conn.commit()
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM memories_fts WHERE memories_fts MATCH 'vacuum'"
+    ).fetchone()["n"] == 1
+    conn.close()

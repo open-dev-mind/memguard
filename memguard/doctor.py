@@ -25,7 +25,7 @@ from typing import Callable, Optional
 
 import yaml
 
-from memguard import bootstrap, db
+from memguard import __version__, bootstrap, db
 from memguard import memory as mem
 from memguard import rules as rules_mod
 from memguard.config import CONFIG_NAME
@@ -293,6 +293,27 @@ def _check_hook_heartbeat(conn) -> Check:
     return Check("hook heartbeat", OK, f"last seen {row['last']} UTC")
 
 
+def _check_mcp_version(conn) -> Optional[Check]:
+    """Is the MCP server this project talks to running the installed version?
+
+    It is a long-lived process, so after an upgrade the client keeps the old
+    one until restarted — and an old server drops arguments its schema does
+    not know instead of rejecting them, so a new field silently stores NULL.
+    Nothing to say until a server has actually handshaken here."""
+    rows = [r for r in conn.execute(
+        "SELECT client, version, last_seen_at FROM hook_heartbeat WHERE event = 'mcp'")]
+    if not rows:
+        return None
+    stale = [r for r in rows if r["version"] and r["version"] != __version__]
+    if not stale:
+        return Check("mcp server", OK, f"running {__version__} (installed version)")
+    where = ", ".join(f"{r['client'] or 'unknown client'}: {r['version']}" for r in stale)
+    return Check("mcp server", WARN,
+                 f"last handshake reported {where}, but {__version__} is installed - "
+                 "restart the AI client, or its agents keep using the old tool "
+                 "schema and new arguments are dropped silently")
+
+
 def _check_db(root: Path) -> tuple[Check, Optional[object]]:
     path = root / db.DIR_NAME / db.DB_NAME
     if not path.exists():
@@ -332,7 +353,7 @@ def _check_worktree(root: Path) -> Check:
 # Columns carried over when merging a stray worktree DB; ids are per-store, so
 # supersedes_id is deliberately dropped (it would point at the wrong memory).
 _MERGE_COLUMNS = ("type", "content", "project", "tags", "embedding",
-                  "created_at", "source_tool", "session", "anchor")
+                  "created_at", "source_tool", "session", "anchor", "intent")
 
 
 def merge_stray_worktree_db(root: Path, echo: Callable[[str], None]) -> None:
@@ -519,6 +540,9 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
             checks.append(_check_coverage(conn, cfg))
             checks.append(_check_anchors(root, conn))
             checks.append(_check_hook_heartbeat(conn))
+            mcp_check = _check_mcp_version(conn)
+            if mcp_check is not None:
+                checks.append(mcp_check)
         finally:
             conn.close()
 

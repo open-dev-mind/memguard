@@ -19,7 +19,16 @@ from memguard.db import blob_to_vec, cosine, vec_to_blob
 from memguard.embed import EmbedError, embed_passages_cached, embed_texts
 from memguard.tokens import count_tokens
 
-MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "pattern", "preference"]
+MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "failure",
+                "pattern", "preference"]
+
+# `failure` is the type for negative knowledge — a dead end, a rejected option,
+# an approach that broke. It is the knowledge most expensive to rediscover and
+# the one that vanishes most reliably, because the agent that learned it was
+# busy debugging when it did. Distinct from `bugfix` on purpose: a bugfix says
+# "this is how it was repaired", a failure says "this path does not lead
+# anywhere, here is why". Both save work; only the second one prevents it.
+_NEEDS_INTENT = {"failure"}
 _RRF_K = 60
 _DEFAULT_SUPERSEDE_THRESHOLD = 0.9
 # Mem0-style NOOP: above this cosine the "new" fact is the stored fact — skip
@@ -33,8 +42,74 @@ _DEFAULT_NOOP_THRESHOLD = 0.97
 _EMBED_MAX_CHARS = 1000
 
 
-def _passage(content: str) -> str:
-    return content[:_EMBED_MAX_CHARS]
+# Past this many passages the entry is a document, not a memory: the extra
+# vectors cost API calls and scan time while the entry stays unsplittable.
+_MAX_PASSAGES = 6
+# A break in the back half of the window is worth taking; earlier than that,
+# a hard cut loses less than the tiny chunk a very early break would leave.
+_MIN_BREAK_RATIO = 2
+
+
+def _cut(text: str, size: int) -> tuple[str, str]:
+    """(head, rest) split at the last paragraph or sentence break inside
+    *size*, so a passage stays a readable unit instead of half a word."""
+    if len(text) <= size:
+        return text, ""
+    window = text[:size]
+    at = max(window.rfind("\n"), window.rfind(". "))
+    at = size if at < size // _MIN_BREAK_RATIO else at + 1
+    return text[:at].strip(), text[at:].lstrip()
+
+
+def _passages(content: str, intent: Optional[str] = None) -> list[str]:
+    """Every text embedded for one memory, head first.
+
+    Intent leads the head and is never what gets truncated: it is the
+    affirmative phrasing a future query will resemble, and a `failure` whose
+    vector carries only the negation ("don't use X") sits far away in vector
+    space from the question that needs it ("how do I use X").
+
+    Content past the model's input cap becomes further passages rather than
+    being dropped. Before this, a long memory was stored and full-text
+    searchable but its tail existed in no vector at all — 43 of this project's
+    own 84 entries were in that state. Splitting also sharpens what stays: a
+    paraphrase of one fact matches the passage holding that fact, instead of
+    being diluted against a vector averaging five unrelated facts.
+    """
+    prefix = f"{intent.strip()}\n" if intent and intent.strip() else ""
+    room = _EMBED_MAX_CHARS - len(prefix)
+    if room < _EMBED_MAX_CHARS // _MIN_BREAK_RATIO:
+        # an intent this long is pathological; keep one truncated passage
+        return [(prefix + content)[:_EMBED_MAX_CHARS]]
+    out: list[str] = []
+    rest = content
+    while rest and len(out) < _MAX_PASSAGES:
+        head, rest = _cut(rest, room if not out else _EMBED_MAX_CHARS)
+        out.append(head)
+    out[0] = prefix + out[0]
+    return out
+
+
+def _passage(content: str, intent: Optional[str] = None) -> str:
+    """The head passage alone — what dedup and the near-duplicate check use."""
+    return _passages(content, intent)[0]
+
+
+def _field(row, name: str):
+    """Read *name* off a sqlite3.Row or dict that may predate the column."""
+    try:
+        return row[name]
+    except (IndexError, KeyError):
+        return None
+
+
+def display(row) -> str:
+    """A memory as the agent should read it: intent (when this applies) before
+    content (what we learned). Without the intent in front, a `failure` line
+    reads as a bare prohibition with no clue when it is relevant."""
+    content = _one_line(row["content"])
+    intent = (_field(row, "intent") or "").strip()
+    return f"{_one_line(intent)} -> {content}" if intent else content
 
 # A memory is "superseded" once another row points at it via supersedes_id.
 # Superseded rows stay in the DB for history but drop out of recall/context.
@@ -43,6 +118,13 @@ _ACTIVE = "id NOT IN (SELECT supersedes_id FROM memories WHERE supersedes_id IS 
 # `[[#12]]` in a memory's content links to memory #12; the context digest pulls
 # those 1-hop neighbours in alongside a hit, within the token budget.
 _LINK_RE = re.compile(r"\[\[#(\d+)\]\]")
+
+# An intent written as "don't do X" indexes the negation, which is exactly the
+# wording no future query will use. PL + EN prohibition cues; a warning only,
+# because these words are legitimate inside a longer goal ("how to fail fast").
+_NEGATED_INTENT_RE = re.compile(
+    r"(?i)^\W*(nie\b|don'?t\b|do not\b|never\b|avoid\b|unikaj\b|"
+    r"unikanie\b|zakaz\b|no need\b)")
 
 
 def _link_ids(content: str) -> list[int]:
@@ -117,6 +199,7 @@ def add_memory(
     session: Optional[str] = None,
     supersedes: Optional[int] = None,
     anchor: Optional[str] = None,
+    intent: Optional[str] = None,
     on_near: Optional[Callable[[sqlite3.Row, float], None]] = None,
     supersede_threshold: float = _DEFAULT_SUPERSEDE_THRESHOLD,
     on_noop: Optional[Callable[[sqlite3.Row, float], None]] = None,
@@ -138,23 +221,41 @@ def add_memory(
     """
     if not content or not content.strip():
         raise ValueError("empty memory content")
+    intent = (intent or "").strip() or None
+    if mtype in _NEEDS_INTENT and not intent:
+        raise ValueError(
+            f"a '{mtype}' memory needs `intent`: the goal someone would state "
+            "*before* walking into this dead end, phrased affirmatively and the "
+            'way they would ask for it ("how to mock the filesystem in CI"). '
+            "Refusing without it is deliberate - the query that must find this "
+            "entry is never \"what does not work\", so an intent-less failure "
+            "is a fact nobody will ever retrieve.")
+    if intent and warn and _NEGATED_INTENT_RE.search(intent):
+        warn("intent reads like a prohibition; it is the search surface, so it "
+             "should name the goal ('how to X'), not the verdict ('do not X') "
+             "- the verdict belongs in the content")
     cfg = cfg or load_config()
+    passages = _passages(content, intent)
     vec = None
+    overflow: list[list[float]] = []
     if embed:
         try:
-            vecs = embed_passages_cached(conn, [_passage(content)], cfg=cfg,
-                                         embed_fn=embed_texts)
-            vec = vecs[0] if vecs else None
+            vecs = embed_passages_cached(conn, passages, cfg=cfg, embed_fn=embed_texts)
+            if vecs:
+                vec, overflow = vecs[0], vecs[1:]
         except EmbedError as exc:
             if warn:
                 warn(f"embedding skipped ({exc}); stored without vector")
-        if vec is not None and warn and len(content) > _EMBED_MAX_CHARS:
-            # bench #51: 44% of this project's real writes exceeded this quietly -
-            # the tail becomes invisible to vector search with no signal to the
-            # writer. Full text is still stored and stays FTS-searchable.
-            warn(f"{len(content) - _EMBED_MAX_CHARS} char(s) past the "
-                f"{_EMBED_MAX_CHARS}-char embedding limit won't be vector-searchable "
-                f"(still full-text searchable) - consider splitting into separate facts")
+    if warn and len(passages) > 1:
+        # bench #51 found 44% of real writes past the cap; the tail used to be
+        # invisible to vector search, which is now fixed by embedding it as
+        # further passages. What splitting cannot fix is the reason to warn:
+        # `supersedes` replaces a whole memory, so one fact bundled with four
+        # others can never be corrected or retired on its own.
+        warn(f"{len(content)} chars, embedded as {len(passages)} passages - all "
+             f"of it is searchable, but if this is several facts, save them as "
+             f"separate memories: supersedes replaces a whole entry, so a fact "
+             f"bundled with others can never be retired on its own")
     # worktree deferral (c) from memory #39: BEGIN IMMEDIATE closes a TOCTOU
     # race between the near-duplicate SELECT and the INSERT below. Deferred
     # (the sqlite3 default) lets a SELECT run and auto-commit with no lock
@@ -178,12 +279,16 @@ def add_memory(
                     on_near(row, score)
         cur = conn.execute(
             "INSERT INTO memories (type, content, project, tags, embedding, "
-            "source_tool, session, supersedes_id, anchor) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "source_tool, session, supersedes_id, anchor, intent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (mtype, content.strip(), project, _tags_to_json(tags),
              vec_to_blob(vec) if vec else None,
-             source_tool, session, supersedes, anchor),
+             source_tool, session, supersedes, anchor, intent),
         )
+        if overflow:
+            conn.executemany(
+                "INSERT INTO memory_chunks (memory_id, ix, embedding) VALUES (?, ?, ?)",
+                [(cur.lastrowid, i, vec_to_blob(v)) for i, v in enumerate(overflow, 1)])
         conn.commit()
     except Exception:
         conn.rollback()
@@ -234,7 +339,10 @@ def _fts_rows(conn, query, *, limit, project, mtype, match_any=False) -> list[sq
     if mtype:
         sql.append("AND m.type = ?")
         params.append(mtype)
-    sql.append("ORDER BY bm25(memories_fts) LIMIT ?")
+    # intent is weighted above content: it is the one field written to match a
+    # future question, so a hit there says more than the same word buried in
+    # the prose (weights are per FTS column, in declaration order)
+    sql.append("ORDER BY bm25(memories_fts, 1.0, 2.0) LIMIT ?")
     params.append(limit)
     try:
         return conn.execute(" ".join(sql), params).fetchall()
@@ -243,7 +351,13 @@ def _fts_rows(conn, query, *, limit, project, mtype, match_any=False) -> list[sq
 
 
 def vec_scored(conn, qvec, *, project=None, mtype=None) -> list[tuple[sqlite3.Row, float]]:
-    """All embedded active memories with their cosine score, best first."""
+    """All embedded active memories with their cosine score, best first.
+
+    A long memory has several passages and scores as the best of them: the
+    question is "does this memory speak to the query", and one passage that
+    does is the answer, whether or not the rest of the entry is about
+    something else.
+    """
     sql = f"SELECT * FROM memories WHERE embedding IS NOT NULL AND {_ACTIVE}"
     params: list[object] = []
     if project:
@@ -252,8 +366,16 @@ def vec_scored(conn, qvec, *, project=None, mtype=None) -> list[tuple[sqlite3.Ro
     if mtype:
         sql += " AND type = ?"
         params.append(mtype)
-    scored = [(row, cosine(qvec, blob_to_vec(row["embedding"])))
-              for row in conn.execute(sql, params).fetchall()]
+    rows = conn.execute(sql, params).fetchall()
+    overflow: dict[int, list[bytes]] = {}
+    for r in conn.execute("SELECT memory_id, embedding FROM memory_chunks"):
+        overflow.setdefault(r["memory_id"], []).append(r["embedding"])
+    scored = []
+    for row in rows:
+        best = cosine(qvec, blob_to_vec(row["embedding"]))
+        for blob in overflow.get(row["id"], ()):
+            best = max(best, cosine(qvec, blob_to_vec(blob)))
+        scored.append((row, best))
     scored.sort(key=lambda rs: rs[1], reverse=True)
     return scored
 
@@ -420,7 +542,7 @@ def build_context(
         return True
 
     for r in rows:
-        if not _fits(f"- [{r['type']}] {_one_line(r['content'])}"):
+        if not _fits(f"- [{r['type']}] {display(r)}"):
             break
         included.add(r["id"])
 
@@ -434,7 +556,7 @@ def build_context(
             nrow = conn.execute("SELECT * FROM memories WHERE id = ?", (lid,)).fetchone()
             if nrow is None:
                 continue
-            if not _fits(f"  -> [{nrow['type']}] (#{nrow['id']}) {_one_line(nrow['content'])}"):
+            if not _fits(f"  -> [{nrow['type']}] (#{nrow['id']}) {display(nrow)}"):
                 return "\n".join(lines) if len(lines) > 1 else ""
             included.add(lid)
     return "\n".join(lines) if len(lines) > 1 else ""
@@ -452,11 +574,21 @@ def stats(conn: sqlite3.Connection) -> dict:
     return {"total": total, "embedded": embedded, "by_type": by_type}
 
 
-def anchored(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Memories tied to code by an `anchor` (glob or `grep:` pattern)."""
-    return conn.execute(
-        "SELECT id, anchor, content FROM memories "
-        "WHERE anchor IS NOT NULL AND anchor != ''").fetchall()
+def anchored(conn: sqlite3.Connection, *, active_only: bool = False) -> list[sqlite3.Row]:
+    """Memories tied to code by an `anchor` (glob or `grep:` pattern).
+
+    *active_only* drops superseded rows — right for surfacing a memory to the
+    agent, wrong for the staleness check, which wants to see every anchor.
+    Ordered so a root cause comes before a plain decision and a proven-useful
+    memory before an untouched one: whatever gets cut by the caller's token
+    budget should be the least likely to prevent a mistake.
+    """
+    sql = ("SELECT id, type, anchor, content, intent, access_count FROM memories "
+           "WHERE anchor IS NOT NULL AND anchor != ''")
+    if active_only:
+        sql += f" AND {_ACTIVE}"
+    sql += " ORDER BY (type = 'failure') DESC, (type = 'bugfix') DESC, access_count DESC, id"
+    return conn.execute(sql).fetchall()
 
 
 def reembed(
@@ -468,29 +600,45 @@ def reembed(
 ) -> tuple[int, int]:
     """(Re)compute embeddings; returns (updated, considered).
 
-    only_missing=True backfills rows stored without a vector (added keyless);
+    only_missing=True backfills rows stored without a vector (added keyless)
+    *and* long rows whose overflow passages were never embedded — entries
+    written before chunking existed still carry a head vector, so looking at
+    `embedding IS NULL` alone would leave their tails unsearchable forever.
     False refreshes everything — needed after switching embedding models,
     because vectors from different models live in incomparable spaces.
     Batches are committed as they go, so a mid-run EmbedError keeps progress.
     """
     cfg = cfg or load_config()
-    sql = "SELECT id, content FROM memories"
+    sql = "SELECT id, content, intent FROM memories"
     if only_missing:
-        sql += " WHERE embedding IS NULL"
-    rows = conn.execute(sql).fetchall()
+        sql += (" WHERE embedding IS NULL OR (length(content) > ? "
+                "AND id NOT IN (SELECT memory_id FROM memory_chunks))")
+        rows = conn.execute(sql, (_EMBED_MAX_CHARS,)).fetchall()
+    else:
+        rows = conn.execute(sql).fetchall()
     updated = 0
     for i in range(0, len(rows), batch_size):
-        chunk = rows[i:i + batch_size]
-        vecs = embed_passages_cached(conn, [_passage(r["content"]) for r in chunk], cfg=cfg,
-                                     embed_fn=embed_texts)
+        batch = rows[i:i + batch_size]
+        texts: list[str] = []
+        spans: list[tuple[int, int]] = []
+        for r in batch:
+            passages = _passages(r["content"], r["intent"])
+            spans.append((len(texts), len(passages)))
+            texts.extend(passages)
+        vecs = embed_passages_cached(conn, texts, cfg=cfg, embed_fn=embed_texts)
         if vecs is None:  # provider resolved to none
             break
-        conn.executemany(
-            "UPDATE memories SET embedding = ? WHERE id = ?",
-            [(vec_to_blob(v), r["id"]) for r, v in zip(chunk, vecs)],
-        )
+        for r, (start, count) in zip(batch, spans):
+            conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                         (vec_to_blob(vecs[start]), r["id"]))
+            conn.execute("DELETE FROM memory_chunks WHERE memory_id = ?", (r["id"],))
+            if count > 1:
+                conn.executemany(
+                    "INSERT INTO memory_chunks (memory_id, ix, embedding) "
+                    "VALUES (?, ?, ?)",
+                    [(r["id"], j, vec_to_blob(vecs[start + j])) for j in range(1, count)])
         conn.commit()
-        updated += len(chunk)
+        updated += len(batch)
     return updated, len(rows)
 
 

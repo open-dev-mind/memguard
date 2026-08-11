@@ -241,7 +241,29 @@ memguard gc --older-than=90d --commit                       # …i kasacja
 memguard gc --zero-roi                                      # + wpisy wstrzykiwane wielokrotnie, nigdy nieużyte (patrz `memguard roi`)
 ```
 
-Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `pattern` · `preference`.
+Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `failure` ·
+`pattern` · `preference`.
+
+**`failure` — wiedza negatywna, i dlaczego wymaga `--intent`.** Ślepa uliczka jest
+najdroższa do odkrycia ponownie i ginie najpewniej ze wszystkiego: agent, który ją
+poznał, był akurat zajęty debugowaniem. Problem nie jest w przechowywaniu, tylko w
+trafieniu: nikt nigdy nie zapyta „co nie działa" — pytanie brzmi „jak zrobić X",
+a w pamięci leży „X nie działa". Dlatego wpis `failure` musi mieć `--intent`: cel
+sformułowany **twierdząco i tak, jak spytałby ktoś, kto jeszcze nie wie**.
+
+```powershell
+memguard add "mock-fs rozjeżdża się z overlayfs w kontenerze CI; użyj tmpdir" `
+  --type=failure --intent="jak zamockować filesystem w testach" --anchor="tests/**"
+```
+
+Zapis bez `--intent` jest **odrzucany** (nie ostrzegany) — wpis, którego nikt nie
+znajdzie, to zmarnowany zapis. Intencja idzie na początek embeddingu i jest
+osobną, wyżej ważoną kolumną indeksu FTS, więc niesie wyszukiwanie; a że wpis
+`failure` wskakuje na początek kolejki przy kotwicy pliku, wraca też po edycji
+`tests/**` — nawet jeśli nikomu nie przyszło do głowy szukać.
+
+> `bugfix` a `failure`: pierwszy mówi „tak to naprawiliśmy", drugi „tędy nie ma
+> drogi i oto dlaczego". Oba oszczędzają pracę, ale tylko drugi jej zapobiega.
 
 **Dwa zakresy pamięci.** Domyślnie wspomnienie trafia do pamięci **projektu**
 (`<repo>/.memguard/`, współdzielonej z zespołem). `--scope=user` zapisuje je do
@@ -267,6 +289,7 @@ dla progu automatycznego recallu.
 |---|---|---|
 | Mikro-indeks (`SessionStart`) | start sesji / po `/clear` | sufit ~500 tokenów (2 budżetowane bloki à ~250: handoff+pytania, potem indeks pamięci) |
 | Auto-recall (`UserPromptSubmit`) | każdy prompt; wektorowo z progiem pewności (z kluczem) albo lokalny FTS | zwykle cisza; trafienie = wskaźnik ~15 tokenów |
+| Kotwica pliku (`PostToolUse`) | po edycji pliku, do którego przypięto wpis (`anchor`) | raz na sesję na wpis, sufit 300 tokenów |
 | Na żądanie (MCP `memory_search`/`memory_get`/`memory_context`) | gdy agent potrzebuje | tyle, ile pobierze |
 
 Auto-recall jest projektowany pod **precyzję, nie pokrycie** — wszystko, co
@@ -276,6 +299,39 @@ więc: (1) w trybie wektorowym wstrzykuje tylko trafienia powyżej
 (id + urywek, np. `-> memory_get(12)`), a pełną treść agent dociąga narzędziem
 `memory_get` tylko gdy jej potrzebuje; (3) w obrębie jednej sesji ten sam wpis
 nie wchodzi drugi raz (dedup po `session_id`).
+
+**Długie wpisy nie mają już niewidocznego ogona.** Model embeddingów ma limit
+wejścia (~1000 znaków), więc dłuższy wpis był co prawda zapisany i przeszukiwalny
+pełnotekstowo, ale jego końcówka **nie istniała w żadnym wektorze** — w tym repo
+dotyczyło to 47 z 91 wpisów. Teraz treść ponad limit trafia do kolejnych pasaży
+(`memory_chunks`, maks. 6, cięte na granicy akapitu/zdania), a wpis dostaje
+najlepszy wynik ze swoich pasaży. Zysk jest mierzalny: fakt żyjący wyłącznie w
+ogonie wpisu #42 miał po wektorze głowy 0,339 — poniżej progu `recall.min_score`
+0,35, czyli cisza — a po chunkowaniu 0,381, czyli wchodzi do kontekstu.
+Przy okazji ostrzejsze jest też to, co zostaje: parafraza jednego faktu trafia w
+pasaż z tym faktem, zamiast rozmywać się o wektor uśredniający pięć różnych.
+
+Wpisy sprzed tej zmiany mają wektor głowy, więc `embedding IS NULL` ich nie
+łapie — `memguard reembed` (bez `--all`) celowo dobiera także długie wpisy bez
+pasaży i uzupełnia same brakujące ogony.
+
+> Czego chunkowanie **nie** naprawia i dlatego `memory_add` nadal ostrzega przy
+> długich wpisach: `supersedes` zastępuje **cały** wpis, więc faktu wciśniętego
+> obok czterech innych nie da się osobno poprawić ani wycofać. Dlatego jeden
+> wpis = jeden fakt pozostaje konwencją, tyle że powodem jest teraz cykl życia
+> wpisu, a nie jego znajdowalność.
+
+**Kotwica pliku — drugi kanał, niezależny od tego, czy ktoś pomyślał o szukaniu.**
+Auto-recall odpala się tylko wtedy, gdy *prompt* przypomina wpis, więc root cause
+zapisany o `db.py` milczy, kiedy agent po cichu przepisuje `db.py`. Wpis z polem
+`anchor` (`src/db.py`, `tests/**` albo `grep:<regex>` po treści pliku) wraca po
+**edycji pasującego pliku**: zapytaniem jest kod, którego agent właśnie dotknął.
+To jedyna droga, którą ślepa uliczka rozpoznana dzisiaj dociera do agenta jutro —
+tego, który nigdy by jej nie wyszukał. Kotwica pracuje przy okazji na drugą
+stronę: `memguard doctor` flaguje wpis, gdy zakotwiczony kod zniknie lub się
+przeniesie, a `memguard report` pokazuje osierocone kotwice, które *mimo to* są
+wciąż czytane (sekcja „Stale but active") — czyli wpisy najbardziej skłonne
+odpowiedzieć agentowi pewnie i błędnie.
 
 **Pętla ROI — recall, który sam się stroi.** MemGuard jako jedyny system pamięci
 sprawdza, *co się stało* z wstrzykniętym wpisem: offline'owy, bezmodelowy skan
@@ -393,6 +449,10 @@ recall:
     pool: 10                # ile kandydatów po cosine rozważyć przed rerankingiem
     margin: 0.15             # "strefa niepewności" ponad min_score
     timeout_s: 3
+anchor_recall:
+  enabled: true         # po edycji pliku podnieś wpisy z pasującym `anchor`
+  budget_tokens: 300
+  limit: 2              # max wpisów na jedną edycję (dedup: raz na sesję na wpis)
 session_start:
   enabled: true
   budget_tokens: 250

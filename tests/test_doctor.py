@@ -333,3 +333,18 @@ def test_init_cli_prints_capability_matrix(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli, ["init", str(tmp_path)])
     assert result.exit_code == 0
     assert "Capability matrix" in result.output
+
+
+def test_mcp_version_drift_is_reported(root, conn):
+    """The trap this exists for: an old server drops unknown arguments
+    silently, so a new field looks accepted and stores NULL."""
+    conn.execute("INSERT INTO hook_heartbeat (event, client, version) "
+                 "VALUES ('mcp', 'claude-code', '0.0.1-old')")
+    conn.commit()
+    check = doctor._check_mcp_version(conn)
+    assert check.status == doctor.WARN
+    assert "0.0.1-old" in check.detail and "restart" in check.detail
+
+
+def test_mcp_version_check_is_silent_before_any_handshake(root, conn):
+    assert doctor._check_mcp_version(conn) is None

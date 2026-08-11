@@ -69,7 +69,10 @@ TOOLS = [
         "description": (
             "Save one durable fact the moment it is established: an architecture "
             "decision (+why), a convention, a non-obvious bugfix root cause, a user "
-            "preference. Persists across sessions and AI tools. Do NOT save what "
+            "preference — or a dead end you just walked into (type `failure`, which "
+            "also needs `intent`). Save the dead end even though the task ended "
+            "well: what it cost you to rule out is exactly what the next agent will "
+            "pay again. Persists across sessions and AI tools. Do NOT save what "
             "code or git history already shows. When a decision changes, pass "
             "`supersedes` instead of piling up contradictions."
         ),
@@ -81,6 +84,29 @@ TOOLS = [
                 "tags": {"type": "string", "description": "Comma-separated."},
                 "supersedes": {"type": "integer",
                                "description": "Id of the memory this replaces."},
+                "intent": {
+                    "type": "string",
+                    "description": (
+                        "The goal this memory answers, phrased affirmatively and the way "
+                        "someone would ask for it BEFORE knowing the answer: \"how to mock "
+                        "the filesystem in CI\", not \"mock-fs is broken\". This is the field "
+                        "search matches on, so it decides whether the memory is ever found. "
+                        "Required for type `failure` - nobody ever searches for \"what does "
+                        "not work\", they search for the thing they are about to try."
+                    ),
+                },
+                "anchor": {
+                    "type": "string",
+                    "description": (
+                        "Set this whenever the fact is about specific code: a repo-relative "
+                        "path or glob (`src/db.py`, `tests/**`), or `grep:<regex>` for a "
+                        "pattern in file contents. Editing a matching file replays this "
+                        "memory to whoever is working then - the only way a dead end you "
+                        "hit today reaches an agent tomorrow who never thought to search "
+                        "for it. It also lets `memguard doctor` flag the memory when that "
+                        "code moves or disappears."
+                    ),
+                },
                 "scope": _WRITE_SCOPE_PROP,
                 "project_dir": _PROJECT_DIR_PROP,
             },
@@ -166,6 +192,34 @@ _INSTRUCTIONS = (
 )
 
 
+def _record_server_version(conn) -> None:
+    """Stamp which memguard version is answering this project, at handshake.
+
+    An MCP server is a long-lived process: after an upgrade the client keeps
+    talking to the old one until it is restarted, and an old server silently
+    DROPS arguments it does not know instead of failing — so a newly added
+    field looks accepted and lands as NULL. That cost a real debugging detour;
+    `doctor` compares this stamp with the installed version and says so.
+    Best-effort: no store, no stamp, never an error at handshake.
+    """
+    try:
+        target = conn if conn is not None else db.connect(_resolve_root({}) /
+                                                          db.DIR_NAME / db.DB_NAME,
+                                                          create=False)
+        target.execute(
+            "INSERT INTO hook_heartbeat (event, client, last_seen_at, version, count) "
+            "VALUES ('mcp', ?, datetime('now'), ?, 1) "
+            "ON CONFLICT (event, client) DO UPDATE SET "
+            "last_seen_at = excluded.last_seen_at, version = excluded.version, "
+            "count = hook_heartbeat.count + 1",
+            (_CLIENT_NAME or "", __version__))
+        target.commit()
+        if target is not conn:
+            target.close()
+    except Exception:  # noqa: BLE001 - diagnostics must never break the handshake
+        pass
+
+
 def _text_result(text: str, *, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
@@ -247,7 +301,7 @@ def _op_search(args: dict, conn, cfg: dict) -> dict:
     lines = []
     for r in rows:
         tag = "" if r["scope"] == "project" else "[user] "
-        lines.append(f"- {tag}[{r['type']}] (#{r['id']}) " + " ".join(r["content"].split()))
+        lines.append(f"- {tag}[{r['type']}] (#{r['id']}) " + memory.display(r))
     return _text_result("\n".join(lines))
 
 
@@ -272,6 +326,8 @@ def _op_get(args: dict, conn) -> dict:
              + (f", by {row['source_tool']}" if row["source_tool"] else "") + ")"]
     if newer is not None:
         parts.append(f"SUPERSEDED by #{newer} — fetch that one; this is history.")
+    if row["intent"]:
+        parts.append(f"intent: {row['intent']}")
     parts.append(row["content"])
     if row["tags"]:
         parts.append(f"tags: {row['tags']}")
@@ -324,6 +380,7 @@ def _dispatch_tool(name: str, args: dict, conn, cfg: dict) -> dict:
                 tags=args.get("tags"), cfg=cfg, warn=warns.append,
                 source_tool=_CLIENT_NAME or "mcp",
                 supersedes=args.get("supersedes"), anchor=args.get("anchor"),
+                intent=args.get("intent"),
                 on_near=lambda row, score: near.append((row, score)),
                 on_noop=lambda row, score: noop.append((row, score)))
         finally:
@@ -433,6 +490,7 @@ def handle_message(msg: dict, conn=None) -> Optional[dict]:
         global _CLIENT_NAME  # noqa: PLW0603 - server-wide provenance, set once at handshake
         _CLIENT_NAME = (params.get("clientInfo") or {}).get("name") or None
         client_ver = params.get("protocolVersion") or PROTOCOL_VERSION
+        _record_server_version(conn)
         return ok({
             "protocolVersion": client_ver,
             "capabilities": {"tools": {"listChanged": False}},

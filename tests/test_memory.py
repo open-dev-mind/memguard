@@ -296,22 +296,163 @@ def test_embedding_input_is_truncated_for_long_memories(conn, monkeypatch):
     assert all(len(t) <= memory_mod._EMBED_MAX_CHARS for t in seen)
 
 
-def test_warns_when_content_exceeds_embedding_limit(conn, monkeypatch):
+def test_warns_that_a_long_entry_cannot_be_superseded_piecemeal(conn, monkeypatch):
+    """The tail is searchable now, so the warning names the harm that chunking
+    cannot fix: supersedes replaces a whole memory, never one fact inside it."""
     from memguard import memory as memory_mod
-    monkeypatch.setattr(memory_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    monkeypatch.setattr(memory_mod, "embed_texts",
+                        lambda texts, **kw: [[1.0, 0.0]] * len(texts))
     warnings = []
     long_content = "decyzja architektoniczna " + "szczegol " * 400
     assert len(long_content) > memory_mod._EMBED_MAX_CHARS
     memory.add_memory(conn, long_content, "decision",
                       cfg={"embedding": {"provider": "local"}}, warn=warnings.append)
     assert len(warnings) == 1
-    assert "embedding limit" in warnings[0] and "splitting" in warnings[0]
+    assert "passages" in warnings[0] and "supersedes" in warnings[0]
 
 
 def test_no_truncation_warning_for_short_content(conn, monkeypatch):
     from memguard import memory as memory_mod
-    monkeypatch.setattr(memory_mod, "embed_texts", lambda texts, **kw: [[1.0, 0.0]])
+    monkeypatch.setattr(memory_mod, "embed_texts",
+                        lambda texts, **kw: [[1.0, 0.0]] * len(texts))
     warnings = []
     memory.add_memory(conn, "short fact", "decision",
                       cfg={"embedding": {"provider": "local"}}, warn=warnings.append)
     assert warnings == []
+
+
+# --- negative knowledge: type `failure` + the intent it is searched by -------
+
+def test_failure_without_intent_is_refused(conn, cfg):
+    """The whole point of the type is findability; an intent-less failure is
+    a fact nobody will ever retrieve, so it must not enter the store."""
+    with pytest.raises(ValueError, match="intent"):
+        _add(conn, "mock-fs desynchronises with overlayfs in CI", "failure", cfg)
+
+
+def test_failure_is_found_by_the_goal_not_by_the_verdict(conn, cfg):
+    """The query is 'how do I X', the memory says 'X does not work' — they
+    share nothing but the intent, which is why it carries the search."""
+    mid, _ = _add(conn, "mock-fs rozjezdza sie z overlayfs w kontenerze CI",
+                  "failure", cfg, intent="how to mock the filesystem in tests")
+    rows = memory.search(conn, "how to mock the filesystem", mode="fts", cfg=cfg,
+                         match_any=True)
+    assert [r["id"] for r in rows] == [mid]
+
+
+def test_a_hit_in_the_intent_outranks_the_same_hit_in_content(conn, cfg):
+    """Equal evidence in both columns: the intent hit has to come first, since
+    that field was written to match a question and the prose was not."""
+    in_content, _ = _add(conn, "the sandbox flag is set by the runner", "decision", cfg)
+    in_intent, _ = _add(conn, "the runner flag is set elsewhere", "failure", cfg,
+                        intent="how to sandbox the runner")
+    rows = memory.search(conn, "sandbox", mode="fts", cfg=cfg)
+    assert [r["id"] for r in rows][:2] == [in_intent, in_content]
+
+
+def test_intent_leads_the_embedded_passage(conn, cfg):
+    """Truncation eats the tail, so the affirmative phrasing has to be first."""
+    passage = memory._passage("x" * memory._EMBED_MAX_CHARS, "how to rotate the API key")
+    assert passage.startswith("how to rotate the API key")
+    assert len(passage) == memory._EMBED_MAX_CHARS
+
+
+def test_prohibition_phrased_intent_warns_but_saves(conn, cfg):
+    warned = []
+    mid, _ = _add(conn, "it breaks the CI container", "failure", cfg,
+                  intent="do not mock the filesystem", warn=warned.append)
+    assert mid and any("search surface" in w for w in warned)
+
+
+def test_display_puts_intent_in_front(conn, cfg):
+    _add(conn, "pool_size must stay 1", "failure", cfg,
+         intent="how to run the async pool on SQLite")
+    row = memory.get_memory(conn, 1)
+    assert memory.display(row) == ("how to run the async pool on SQLite -> "
+                                   "pool_size must stay 1")
+
+
+def test_display_tolerates_rows_without_the_column(conn, cfg):
+    assert memory.display({"content": "plain  fact"}) == "plain fact"
+
+
+# --- long entries: the tail must not be invisible to vector search ----------
+
+def _vecs_by_first_word(texts, **_kw):
+    """A fake embedder that gives each passage its own direction, so a query
+    can be aimed at one passage of a multi-passage memory."""
+    out = []
+    for t in texts:
+        out.append([1.0, 0.0] if "alpha" in t else
+                   [0.0, 1.0] if "omega" in t else [0.5, 0.5])
+    return out
+
+
+def test_long_content_is_split_into_several_passages(conn):
+    content = ("alpha " * 300) + "\n" + ("omega " * 300)
+    passages = memory._passages(content)
+    assert len(passages) > 1
+    assert all(len(p) <= memory._EMBED_MAX_CHARS for p in passages)
+    assert "".join(passages).replace(" ", "") == content.replace(" ", "").replace("\n", "")
+
+
+def test_passages_cut_on_a_sentence_boundary(conn):
+    head, rest = memory._cut("y" * 18 + ". " + "x" * 40, 30)
+    assert head == "y" * 18 + "."
+    assert rest.startswith("x")
+
+
+def test_a_break_too_early_in_the_window_is_ignored(conn):
+    """Cutting at a break in the first half would leave a stub passage; a hard
+    cut at the limit loses less."""
+    head, _rest = memory._cut("a. " + "x" * 60, 30)
+    assert len(head) == 30
+
+
+def test_passage_count_is_capped(conn):
+    passages = memory._passages("y" * (memory._EMBED_MAX_CHARS * 20))
+    assert len(passages) == memory._MAX_PASSAGES
+
+
+def test_a_query_matching_only_the_tail_still_finds_the_memory(conn, monkeypatch):
+    """The regression this whole change exists for: before chunking, anything
+    past the cap was stored, FTS-searchable, and in no vector at all."""
+    monkeypatch.setattr(memory, "embed_texts", _vecs_by_first_word)
+    cfg = {"embedding": {"provider": "local"}}
+    mid, _ = memory.add_memory(conn, ("alpha " * 300) + "\n" + ("omega " * 300),
+                               "decision", cfg=cfg)
+    assert conn.execute("SELECT COUNT(*) AS n FROM memory_chunks WHERE memory_id = ?",
+                        (mid,)).fetchone()["n"] >= 1
+    scored = memory.vec_scored(conn, [0.0, 1.0])  # aimed at the tail passage
+    assert scored[0][0]["id"] == mid and scored[0][1] > 0.99
+
+
+def test_deleting_a_memory_drops_its_chunks(conn, monkeypatch):
+    monkeypatch.setattr(memory, "embed_texts", _vecs_by_first_word)
+    mid, _ = memory.add_memory(conn, ("alpha " * 300) + ("omega " * 300), "decision",
+                               cfg={"embedding": {"provider": "local"}})
+    memory.gc_delete(conn, [mid])
+    assert conn.execute("SELECT COUNT(*) AS n FROM memory_chunks").fetchone()["n"] == 0
+
+
+def test_reembed_backfills_chunks_for_entries_written_before_chunking(conn, monkeypatch):
+    """Those rows have a head vector, so `embedding IS NULL` would skip them
+    and their tails would stay unsearchable forever."""
+    cfg = {"embedding": {"provider": "none"}}
+    mid, _ = memory.add_memory(conn, ("alpha " * 300) + ("omega " * 300), "decision",
+                               cfg=cfg, embed=False)
+    conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
+                 (vec_to_blob([1.0, 0.0]), mid))
+    conn.commit()
+    monkeypatch.setattr(memory, "embed_texts", _vecs_by_first_word)
+    updated, considered = memory.reembed(conn, cfg={"embedding": {"provider": "local"}})
+    assert (updated, considered) == (1, 1)
+    assert conn.execute("SELECT COUNT(*) AS n FROM memory_chunks WHERE memory_id = ?",
+                        (mid,)).fetchone()["n"] >= 1
+
+
+def test_reembed_leaves_short_entries_alone(conn, monkeypatch):
+    cfg = {"embedding": {"provider": "local"}}
+    monkeypatch.setattr(memory, "embed_texts", _vecs_by_first_word)
+    memory.add_memory(conn, "alpha short fact", "decision", cfg=cfg)
+    assert memory.reembed(conn, cfg=cfg) == (0, 0)

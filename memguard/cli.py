@@ -135,9 +135,13 @@ def doctor(do_fix: bool, no_probe: bool) -> None:
               help="Mark this as replacing memory #N (which drops out of recall).")
 @click.option("--anchor", default=None,
               help="Tie this memory to code (glob 'src/auth/*.py' or 'grep:PATTERN').")
+@click.option("--intent", default=None,
+              help="The goal this answers, as someone would ask it beforehand "
+                   "('how to mock the filesystem in CI'). Required for --type failure.")
 @click.option("--scope", type=click.Choice(["project", "user"]), default="project",
               help="Where to store it: this project, or your ~/.memguard (all projects).")
-def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, scope) -> None:
+def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor,
+        intent, scope) -> None:
     """Save a memory."""
     from memguard import scopes  # noqa: PLC0415
 
@@ -152,7 +156,7 @@ def add(content, mtype, project, tags, from_file, no_embed, supersedes, anchor, 
     rowid, embedded = mem.add_memory(
         conn, content, mtype, project=project, tags=tags, cfg=load_config(),
         embed=not no_embed, warn=lambda m: click.echo(f"[warn] {m}", err=True),
-        source_tool="cli", supersedes=supersedes, anchor=anchor,
+        source_tool="cli", supersedes=supersedes, anchor=anchor, intent=intent,
         on_near=lambda row, score: near.append((row, score)),
         on_noop=lambda row, score: noop.append((row, score)))
     if noop:
@@ -261,7 +265,7 @@ def search(query, mode, limit, mtype, project, scope) -> None:
         click.echo("(no hits)")
         return
     for r in rows:
-        click.echo(f"({r['scope']}) #{r['id']:<4} [{r['type']}] " + " ".join(r["content"].split()))
+        click.echo(f"({r['scope']}) #{r['id']:<4} [{r['type']}] " + mem.display(r))
 
 
 @cli.command()
@@ -288,6 +292,8 @@ def show(mid, scope) -> None:
     click.echo(f"#{row['id']} [{row['type']}] ({meta})")
     if newer is not None:
         click.echo(f"SUPERSEDED by #{newer}")
+    if row["intent"]:
+        click.echo(f"intent: {row['intent']}")
     click.echo(row["content"])
     if row["tags"]:
         click.echo(f"tags: {row['tags']}")
@@ -424,10 +430,11 @@ def similar(min_score, max_score, limit) -> None:
 
 @cli.command()
 @click.option("--all", "do_all", is_flag=True,
-              help="Re-embed every memory, not just vectorless ones "
+              help="Re-embed every memory, not just the ones missing vectors "
                    "(use after switching embedding models).")
 def reembed(do_all) -> None:
-    """Compute embeddings for memories stored without them."""
+    """Embed what has no vector: memories stored keyless, and the overflow
+    passages of long ones written before those were embedded at all."""
     from memguard.embed import EmbedError, resolve_provider  # noqa: PLC0415
 
     root = _project_root()
@@ -441,7 +448,7 @@ def reembed(do_all) -> None:
     except EmbedError as exc:
         raise click.ClickException(f"embedding failed: {exc}") from exc
     click.echo(f"embedded {updated}/{total}"
-               + ("" if do_all else " vectorless memorie(s)"))
+               + ("" if do_all else " memorie(s) missing a vector"))
 
 
 @cli.command()

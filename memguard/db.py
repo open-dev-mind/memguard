@@ -33,7 +33,7 @@ class WorktreeError(FileNotFoundError):
     of crashing — the message, not the type, carries the diagnosis.
     """
 
-_SCHEMA = """\
+_SCHEMA_HEAD = """\
 CREATE TABLE IF NOT EXISTS memories (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     type         TEXT NOT NULL DEFAULT 'decision',
@@ -48,24 +48,54 @@ CREATE TABLE IF NOT EXISTS memories (
     source_tool  TEXT,
     session      TEXT,
     supersedes_id INTEGER,
-    anchor       TEXT
+    anchor       TEXT,
+    -- WP8: the affirmative goal this memory answers ("how to mock the
+    -- filesystem in CI"). It is a second, separately weighted search surface,
+    -- and the only thing that makes negative knowledge findable: a `failure`
+    -- says "don't", but the query that has to reach it says "how do I".
+    intent       TEXT
 );
+"""
 
+# Indexed columns and the triggers that feed them. Kept apart from _SCHEMA
+# because the FTS migration has to drop and re-create exactly these — an
+# external-content FTS table cannot grow a column in place.
+_FTS_SCHEMA = """\
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-    content, content='memories', content_rowid='id'
+    content, intent, content='memories', content_rowid='id'
 );
 
 CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-    INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+    INSERT INTO memories_fts(rowid, content, intent)
+    VALUES (new.id, new.content, new.intent);
 END;
 CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, content)
-    VALUES ('delete', old.id, old.content);
+    INSERT INTO memories_fts(memories_fts, rowid, content, intent)
+    VALUES ('delete', old.id, old.content, old.intent);
 END;
-CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF content ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, content)
-    VALUES ('delete', old.id, old.content);
-    INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF content, intent ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, intent)
+    VALUES ('delete', old.id, old.content, old.intent);
+    INSERT INTO memories_fts(rowid, content, intent)
+    VALUES (new.id, new.content, new.intent);
+END;
+"""
+
+_SCHEMA = _SCHEMA_HEAD + _FTS_SCHEMA + """\
+-- WP8: overflow vectors. The embedding model caps its input, so a memory
+-- longer than that cap used to have an invisible tail: stored, full-text
+-- searchable, but absent from every vector search. Chunk 0 stays in
+-- memories.embedding (the head carries the subject, and dedup compares
+-- heads); chunks 1..n live here and a memory scores as the best of them.
+CREATE TABLE IF NOT EXISTS memory_chunks (
+    memory_id    INTEGER NOT NULL,
+    ix           INTEGER NOT NULL,
+    embedding    BLOB NOT NULL,
+    PRIMARY KEY (memory_id, ix)
+);
+
+CREATE TRIGGER IF NOT EXISTS memories_chunks_ad AFTER DELETE ON memories BEGIN
+    DELETE FROM memory_chunks WHERE memory_id = old.id;
 END;
 
 -- WP2: work state that must survive /clear and cross tools. Handoff is a single
@@ -383,7 +413,28 @@ _MEMORIES_ADDED_COLUMNS = {
     "session": "TEXT",
     "supersedes_id": "INTEGER",
     "anchor": "TEXT",
+    "intent": "TEXT",
 }
+
+
+def _migrate_fts(conn: sqlite3.Connection) -> None:
+    """Bring an older single-column FTS index up to (content, intent).
+
+    fts5 has no ADD COLUMN and `CREATE VIRTUAL TABLE IF NOT EXISTS` silently
+    keeps the old shape, so the index and its triggers are dropped and rebuilt
+    from `memories` — cheap, because external-content FTS stores no copy of
+    the text. Must run after the ALTER above, or the rebuild reads a table
+    that has no `intent` yet.
+    """
+    if "intent" in {r["name"] for r in conn.execute("PRAGMA table_info(memories_fts)")}:
+        return
+    conn.executescript(
+        "DROP TRIGGER IF EXISTS memories_ai;"
+        "DROP TRIGGER IF EXISTS memories_ad;"
+        "DROP TRIGGER IF EXISTS memories_au;"
+        "DROP TABLE IF EXISTS memories_fts;"
+        + _FTS_SCHEMA
+        + "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -392,6 +443,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, decl in _MEMORIES_ADDED_COLUMNS.items():
         if name not in have:
             conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
+    _migrate_fts(conn)
 
 
 def _guard_create(p: Path) -> None:

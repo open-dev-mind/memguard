@@ -777,3 +777,134 @@ def test_broken_trail_never_turns_block_into_allow(root, monkeypatch):
                                   {"tool_name": "Edit", "cwd": str(root),
                                    "tool_input": {"file_path": str(root / ".env")}})
     assert code == 2 and "blocked this" in err
+
+
+# --- path surfacing: the edited file is the query (anchor_recall) ------------
+
+def _anchored(conn, cfg, content, anchor, mtype="decision"):
+    return memory.add_memory(conn, content, mtype, cfg=cfg, embed=False,
+                             anchor=anchor)[0]
+
+
+def test_anchor_surfaces_memory_on_edit_of_that_file(root, conn, cfg):
+    mid = _anchored(conn, cfg, "mock-fs desynchronizes with overlayfs in CI", "src/db.py")
+    (root / "src").mkdir()
+    (root / "src" / "db.py").write_text("x = 1", encoding="utf-8")
+    code, _out, err = handle_hook("post-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root), "session_id": "s1",
+                                   "tool_input": {"file_path": str(root / "src" / "db.py")}})
+    # exit 2 is the only PostToolUse channel the model actually reads
+    assert code == 2
+    assert f"#{mid}" in err and "<memguard-anchor>" in err
+
+
+def test_anchor_stays_quiet_for_unrelated_file(root, conn, cfg):
+    _anchored(conn, cfg, "root cause lived in the pool config", "src/db.py")
+    (root / "other.py").write_text("y = 2", encoding="utf-8")
+    code, _out, err = handle_hook("post-tool-use",
+                                  {"tool_name": "Edit", "cwd": str(root), "session_id": "s1",
+                                   "tool_input": {"file_path": str(root / "other.py")}})
+    assert code == 0 and err == ""
+
+
+def test_anchor_fires_once_per_session_however_often_the_file_is_edited(root, conn, cfg):
+    _anchored(conn, cfg, "this module may not import doctor at module level", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    payload = {"tool_name": "Write", "cwd": str(root), "session_id": "s7",
+               "tool_input": {"path": str(root / "a.py")}}
+    first = handle_hook("post-tool-use", dict(payload))
+    second = handle_hook("post-tool-use", dict(payload))
+    assert first[0] == 2 and second == (0, "", "")
+
+
+def test_anchor_and_prompt_recall_never_double_inject(root, conn, cfg):
+    """Both channels share the recall dedup table on purpose."""
+    mid = _anchored(conn, cfg, "the retry loop must not run under the write lock", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    handle_hook("post-tool-use",
+                {"tool_name": "Edit", "cwd": str(root), "session_id": "s9",
+                 "tool_input": {"file_path": str(root / "a.py")}})
+    assert ("project", mid) in memory.recalled(conn, "s9")
+
+
+def test_glob_and_grep_anchors_both_match(root, conn, cfg):
+    (root / "tests").mkdir()
+    (root / "tests" / "test_x.py").write_text("import pytest\n", encoding="utf-8")
+    glob_id = _anchored(conn, cfg, "tests are the spec here", "tests/**")
+    grep_id = _anchored(conn, cfg, "pytest fixtures leak between modules",
+                        "grep:import pytest")
+    _write_cfg(root, "anchor_recall:\n  limit: 5\n")
+    _code, _out, err = handle_hook("post-tool-use",
+                                   {"tool_name": "Edit", "cwd": str(root), "session_id": "s2",
+                                    "tool_input": {"file_path": str(root / "tests" / "test_x.py")}})
+    assert f"#{glob_id}" in err and f"#{grep_id}" in err
+
+
+def test_superseded_anchor_is_not_surfaced(root, conn, cfg):
+    old = _anchored(conn, cfg, "old claim about this file", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    memory.add_memory(conn, "the current claim", "decision", cfg=cfg, embed=False,
+                      anchor="a.py", supersedes=old)
+    _code, _out, err = handle_hook("post-tool-use",
+                                   {"tool_name": "Edit", "cwd": str(root), "session_id": "s3",
+                                    "tool_input": {"file_path": str(root / "a.py")}})
+    assert f"#{old}" not in err and "the current claim" in err
+
+
+def test_anchor_recall_can_be_switched_off(root, conn, cfg):
+    _anchored(conn, cfg, "something about this file", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    _write_cfg(root, "anchor_recall:\n  enabled: false\n")
+    assert handle_hook("post-tool-use",
+                       {"tool_name": "Edit", "cwd": str(root), "session_id": "s4",
+                        "tool_input": {"file_path": str(root / "a.py")}}) == (0, "", "")
+
+
+def test_anchor_block_respects_token_budget(root, conn, cfg):
+    _anchored(conn, cfg, "first fact about the module " * 5, "a.py")
+    _anchored(conn, cfg, "second fact about the module " * 5, "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    _write_cfg(root, "anchor_recall:\n  budget_tokens: 65\n")  # header + exactly one line
+    _code, _out, err = handle_hook("post-tool-use",
+                                   {"tool_name": "Edit", "cwd": str(root), "session_id": "s5",
+                                    "tool_input": {"file_path": str(root / "a.py")}})
+    assert err.count("- #") == 1
+
+
+def test_broken_anchor_regex_never_breaks_the_hook(root, conn, cfg):
+    _anchored(conn, cfg, "anchored with a bad regex", "grep:[unclosed")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    assert handle_hook("post-tool-use",
+                       {"tool_name": "Edit", "cwd": str(root), "session_id": "s6",
+                        "tool_input": {"file_path": str(root / "a.py")}}) == (0, "", "")
+
+
+def test_recall_line_leads_with_the_intent(root, conn, cfg):
+    """What lands in the context has to answer 'when does this apply', or a
+    failure reads as a bare prohibition."""
+    memory.add_memory(conn, "pool_size must stay 1", "failure", cfg=cfg, embed=False,
+                      intent="how to run an async pool on SQLite")
+    row = dict(conn.execute("SELECT * FROM memories").fetchone())
+    row["scope"] = "project"
+    assert hooks_mod._recall_line(row, "pointer").startswith(
+        "- #1 [failure] how to run an async pool on SQLite -> pool_size")
+
+
+def test_after_edit_note_reaches_the_model(root, conn, monkeypatch):
+    """A formatter that failed on the file just written used to be reported on
+    stderr with exit 0 — which lands in the transcript, not in the context."""
+    class _P:
+        returncode = 1
+        stdout = "black: cannot parse x.py"
+        stderr = ""
+
+    monkeypatch.setattr(rules.shutil, "which", lambda _x: "fmt")
+    monkeypatch.setattr(rules.subprocess, "run", lambda *a, **k: _P())
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: fmt\n    type: run_after_edit\n    glob: '*.py'\n"
+        "    command: 'fmt {file}'\n", encoding="utf-8")
+    (root / "x.py").write_text("z = 3", encoding="utf-8")
+    code, _out, err = handle_hook("post-tool-use",
+                                  {"tool_name": "Write", "cwd": str(root),
+                                   "tool_input": {"file_path": str(root / "x.py")}})
+    assert code == 2 and "cannot parse" in err
