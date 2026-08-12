@@ -121,6 +121,11 @@ def session_index(root: Optional[Path], payload: dict, *, client: Optional[str] 
     Deliberately NOT the whole memory — the agent pulls details on demand via
     the `memory_query` MCP tool. That is the token economy.
 
+    Each line carries its `#id` for two reasons: the agent can fetch that one
+    memory instead of searching for it again, and ROI can attribute the
+    injection. Without the id this channel costs tokens that no metric ever
+    sees — measured at ~20% of everything injected before the ids went in.
+
     WP7/K1 delta mode: the first session seen for *client* still gets this
     full summary (top memories by usage). Every later session from the same
     client only sees what's genuinely NEW since then — the "most used" list
@@ -152,7 +157,7 @@ def session_index(root: Optional[Path], payload: dict, *, client: Optional[str] 
             last_id = int(wm["last_memory_id"] or 0)
             worklog.set_watermark(conn, key, last_memory_id=max_id)
             new_rows = conn.execute(
-                "SELECT type, content FROM memories WHERE id > ? ORDER BY id",
+                "SELECT id, type, content FROM memories WHERE id > ? ORDER BY id",
                 (last_id,)).fetchall()
             if not new_rows:
                 return (f"<memguard>{st['total']} persistent memories ({types}), "
@@ -166,7 +171,7 @@ def session_index(root: Optional[Path], payload: dict, *, client: Optional[str] 
                 snippet = " ".join(r["content"].split())
                 if len(snippet) > 120:
                     snippet = snippet[:119] + "…"
-                line = f"- [{r['type']}] {snippet}"
+                line = f"- #{r['id']} [{r['type']}] {snippet}"
                 t = count_tokens(line)
                 if used + t > budget:
                     break
@@ -183,13 +188,13 @@ def session_index(root: Optional[Path], payload: dict, *, client: Optional[str] 
         ]
         used = sum(count_tokens(ln) for ln in lines)
         rows = conn.execute(
-            "SELECT type, content FROM memories "
+            "SELECT id, type, content FROM memories "
             "ORDER BY access_count DESC, created_at DESC LIMIT ?", (top,))
         for r in rows.fetchall():
             snippet = " ".join(r["content"].split())
             if len(snippet) > 120:
                 snippet = snippet[:119] + "…"
-            line = f"- [{r['type']}] {snippet}"
+            line = f"- #{r['id']} [{r['type']}] {snippet}"
             t = count_tokens(line)
             if used + t > budget:
                 break

@@ -97,6 +97,18 @@ def test_session_start_delta_shows_only_new_memories(root, conn, cfg):
     assert "endpoints return json" in out and "postgres" not in out
 
 
+def test_session_start_lines_carry_ids_for_both_paths(root, conn, cfg):
+    """Without `#id` this channel is invisible to ROI (question #11) — and the
+    agent cannot fetch the one memory it is told about without searching again."""
+    import re
+    _seed(conn, cfg, "we use postgres")
+    first = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert re.search(r"^- #\d+ \[\w+\] we use postgres", first, re.M)
+    _seed(conn, cfg, "endpoints return json")
+    delta = handle_hook("session-start", {"cwd": str(root)})[1]
+    assert re.search(r"^- #\d+ \[\w+\] endpoints return json", delta, re.M)
+
+
 def test_session_start_delta_is_per_client(root, conn, cfg):
     _seed(conn, cfg, "we use postgres")
     handle_hook("session-start", {"cwd": str(root)}, client="claude")

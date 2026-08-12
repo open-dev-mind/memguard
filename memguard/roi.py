@@ -30,8 +30,13 @@ from typing import Callable, Optional
 
 from memguard.tokens import count_tokens
 
-_BLOCK_RE = re.compile(r"<memguard-(recall|anchor)>(.*?)</memguard-\1>", re.S)
+# The session-start index has no suffix at all (`<memguard>`), so the optional
+# group must be able to match empty — and the closing tag is a backreference,
+# which keeps `<memguard>...</memguard-recall>` from ever pairing up.
+_BLOCK_RE = re.compile(r"<memguard(-recall|-anchor|)>(.*?)</memguard\1>", re.S)
 _ITEM_RE = re.compile(r"^- (\[user\] )?#(\d+) ")
+# tag suffix -> channel name stored in recall_roi
+_CHANNELS = {"-recall": "recall", "-anchor": "anchor", "": "session"}
 
 # Words too generic to prove the assistant used *this* memory.
 _STOPWORDS = {"memguard", "memory", "project", "session", "should", "always"}
@@ -82,51 +87,43 @@ def _overlaps(content: str, blob: str) -> bool:
 def _injection_texts(entry: dict) -> list[str]:
     """Every place an injected memguard block can sit in a transcript entry.
 
-    SessionStart/UserPromptSubmit injections arrive as `attachment` entries
-    carrying `content`. The PostToolUse anchor block arrives as an attachment
-    too, but a different one: exit 2 makes it a `hook_blocking_error`, whose
-    text sits in `blockingError` (a dict wrapping a string of the same name,
-    or the bare string) and never in `content`. Measured against real
-    transcripts, not assumed — reading `content` alone made the whole anchor
-    channel invisible to ROI. The `tool_result` shape below is kept because
-    older transcripts do carry the block there.
-    A user-role entry's plain text is deliberately NOT read: that is the
-    user's own prompt, and a prompt quoting a block is not an injection.
+    Injections are `attachment` entries, and only those. Hook output carrying
+    `content` covers SessionStart and UserPromptSubmit; the PostToolUse anchor
+    block is an attachment too, but a different one: exit 2 makes it a
+    `hook_blocking_error`, whose text sits in `blockingError` (a dict wrapping
+    a string of the same name, or the bare string) and never in `content`.
+    Reading `content` alone made the whole anchor channel invisible to ROI.
+
+    Nothing on a user-role entry is read. Its plain text is the user's own
+    prompt, and a prompt quoting a block is not an injection; its tool results
+    are output the agent asked for, and a command that prints a memguard block
+    is an echo of one, not a delivery of one. That path used to be read on the
+    assumption that the anchor block landed there — across this repo's 18
+    transcripts it never delivered a real injection, only 8 echoes (a printed
+    diagnostic, a replayed recall block), each of which inflated the cost side
+    of a memory that was never actually injected.
     """
-    etype = entry.get("type")
-    if etype == "attachment":
-        att = entry.get("attachment") or {}
-        err = att.get("blockingError")
-        if isinstance(err, dict):
-            err = err.get("blockingError")
-        return [str(att.get("content") or ""), str(err or "")]
-    if etype != "user":
+    if entry.get("type") != "attachment":
         return []
-    content = (entry.get("message") or {}).get("content")
-    if not isinstance(content, list):
-        return []
-    out: list[str] = []
-    for block in content:
-        if not isinstance(block, dict) or block.get("type") != "tool_result":
-            continue
-        inner = block.get("content")
-        if isinstance(inner, str):
-            out.append(inner)
-        elif isinstance(inner, list):
-            out += [str(b.get("text") or "") for b in inner
-                    if isinstance(b, dict) and b.get("type") == "text"]
-    return out
+    att = entry.get("attachment") or {}
+    err = att.get("blockingError")
+    if isinstance(err, dict):
+        err = err.get("blockingError")
+    return [str(att.get("content") or ""), str(err or "")]
 
 
 def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
     """(scope, memory_id) -> {injected, used, tokens, by_channel} for one session.
 
-    Injections come from the hook blocks a transcript carries — `<memguard-recall>`
-    on an attachment, `<memguard-anchor>` on a tool result (only 0.3.0+ blocks
-    carry `#id`; older ones are unattributable and skipped). Both channels are
-    costed the same way, but `by_channel` keeps them apart, because "the anchor
-    channel fires and what it delivers gets read" is otherwise unanswerable
-    from the totals. Usage signals come from `assistant` entries.
+    Injections come from every hook block a transcript carries: `<memguard-recall>`
+    (prompt recall), `<memguard-anchor>` (post-edit) and the bare `<memguard>`
+    session-start index — only lines carrying `#id` are attributable, so
+    pre-0.3.0 blocks and session-start blocks written before ids were added
+    are skipped. All three are costed the same way, but `by_channel` keeps them
+    apart, because "this channel fires and what it delivers gets read" is
+    otherwise unanswerable from the totals — the question that exposed the
+    anchor channel being parsed out entirely.
+    Usage signals come from `assistant` entries.
     Order inside the session is deliberately ignored: one flat pass, and a
     memory_get anywhere in the session counts for an injection anywhere.
     """
@@ -141,11 +138,12 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
         if not isinstance(entry, dict):
             continue
         etype = entry.get("type")
-        if etype in ("attachment", "user"):
+        if etype == "attachment":
             for content in _injection_texts(entry):
-                if "<memguard-" not in content:
+                if "<memguard" not in content:
                     continue
-                for tag, block in _BLOCK_RE.findall(content):
+                for suffix, block in _BLOCK_RE.findall(content):
+                    tag = _CHANNELS[suffix]
                     for line in block.splitlines():
                         m = _ITEM_RE.match(line.strip("\r"))
                         if not m:

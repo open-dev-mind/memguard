@@ -276,12 +276,13 @@ def _anchor_tool_result(*item_lines):
                                                 "content": block}]}})
 
 
-def test_parse_counts_anchor_injections_from_tool_results():
+def test_a_block_echoed_by_a_tool_result_is_not_an_injection():
+    """A command that prints a memguard block (a diagnostic, a replayed hook)
+    is an echo. Counting it charged the memory for tokens nobody injected —
+    every block ever seen on this path in real transcripts was an echo."""
     lines = [_anchor_tool_result("- #7 [bugfix] pool_size must stay 1"),
              _assistant_text("keeping pool_size at 1 as recorded")]
-    out = roi.parse_transcript(lines, lambda _s, _m: "pool_size must stay 1 always")
-    assert out[("project", 7)]["injected"] == 1
-    assert out[("project", 7)]["tokens"] > 0
+    assert roi.parse_transcript(lines, lambda _s, _m: "pool_size must stay 1") == {}
 
 
 def test_user_prompt_quoting_a_block_is_not_an_injection():
@@ -311,13 +312,41 @@ def test_bare_string_blocking_error_is_read_too():
     assert out[("project", 3)]["by_channel"]["anchor"]["injected"] == 1
 
 
+def _session_index(*item_lines):
+    """The bare `<memguard>` session-start block — no suffix on the tag."""
+    block = ("<memguard>2 new memories since your last session here:\n"
+             + "\n".join(item_lines) + "\n</memguard>")
+    return json.dumps({"type": "attachment",
+                       "attachment": {"type": "hook_success",
+                                      "hookEvent": "SessionStart",
+                                      "content": block}})
+
+
+def test_parse_counts_the_session_start_index_as_its_own_channel():
+    lines = [_session_index("- #8 [decision] we use postgres"), _assistant_get(8)]
+    out = roi.parse_transcript(lines, _resolver({}))
+    assert out[("project", 8)]["by_channel"]["session"]["injected"] == 1
+    assert out[("project", 8)]["used"] == 2
+
+
+def test_block_tags_do_not_pair_across_channels():
+    """The closing tag is a backreference, so a bare opener cannot swallow the
+    text up to some other channel's closer."""
+    mixed = json.dumps({"type": "attachment", "attachment": {
+        "content": "<memguard>\n- #1 [decision] index line\n</memguard>\n"
+                   "<memguard-recall>\n- #2 [decision] recall line\n</memguard-recall>"}})
+    out = roi.parse_transcript([mixed], _resolver({}))
+    assert list(out[("project", 1)]["by_channel"]) == ["session"]
+    assert list(out[("project", 2)]["by_channel"]) == ["recall"]
+
+
 # --- channel split ----------------------------------------------------------- #
 
 def test_parse_splits_the_two_channels_of_one_memory():
     """Same memory, both channels, one session: the totals stay whole and the
     breakdown says which path delivered what."""
     lines = [_attachment("- #7 [bugfix] pool_size must stay 1"),
-             _anchor_tool_result("- #7 [bugfix] pool_size must stay 1")]
+             _anchor_blocking_error("- #7 [bugfix] pool_size must stay 1")]
     rec = roi.parse_transcript(lines, _resolver({}))[("project", 7)]
     assert rec["injected"] == 2
     assert rec["by_channel"]["recall"]["injected"] == 1
@@ -330,8 +359,8 @@ def test_scan_writes_one_row_per_channel(root, conn):
     tdir = _tdir(root)
     (tdir / "s9.jsonl").write_text(
         _attachment("- #4 [decision] scan me entry") + "\n"
-        + _anchor_tool_result("- #4 [decision] scan me entry") + "\n"
-        + _anchor_tool_result("- #5 [failure] only the anchor channel") + "\n",
+        + _anchor_blocking_error("- #4 [decision] scan me entry") + "\n"
+        + _anchor_blocking_error("- #5 [failure] only the anchor channel") + "\n",
         encoding="utf-8")
     assert roi.scan_project(conn, root, resolve_content=_resolver({})) == (1, 0)
     rows = {(r["memory_id"], r["channel"]): r["injected"]
@@ -345,7 +374,7 @@ def test_scan_writes_one_row_per_channel(root, conn):
 def test_format_summary_breaks_down_by_channel(root, conn):
     tdir = _tdir(root)
     (tdir / "s10.jsonl").write_text(
-        _anchor_tool_result("- #4 [failure] anchored dead end") + "\n"
+        _anchor_blocking_error("- #4 [failure] anchored dead end") + "\n"
         + _attachment("- #5 [decision] recalled by prompt") + "\n", encoding="utf-8")
     roi.scan_project(conn, root, resolve_content=_resolver({}))
     text = roi.format_summary(conn)
