@@ -254,6 +254,19 @@ def test_work_state_handles_block_content_and_garbage():
 
 # --- the anchor channel rides a tool_result, not an attachment --------------
 
+def _anchor_blocking_error(*item_lines):
+    """How Claude Code really delivers the PostToolUse anchor block: exit 2
+    becomes a `hook_blocking_error` attachment, text nested in blockingError."""
+    block = ("[python -m memguard hook post-tool-use]: <memguard-anchor>The edit to "
+             "memguard/db.py went through. Memory anchored to this file:\n"
+             + "\n".join(item_lines) + "\n</memguard-anchor>")
+    return json.dumps({"type": "attachment",
+                       "attachment": {"type": "hook_blocking_error",
+                                      "hookName": "PostToolUse:Edit",
+                                      "hookEvent": "PostToolUse",
+                                      "blockingError": {"blockingError": block}}})
+
+
 def _anchor_tool_result(*item_lines):
     block = ("<memguard-anchor>The edit to src/db.py went through. Memory "
              "anchored to this file:\n" + "\n".join(item_lines) + "\n</memguard-anchor>")
@@ -277,3 +290,71 @@ def test_user_prompt_quoting_a_block_is_not_an_injection():
         "role": "user",
         "content": "look at <memguard-recall>\n- #7 [decision] x\n</memguard-recall>"}})
     assert roi.parse_transcript([quoted], lambda _s, _m: "x") == {}
+
+
+def test_parse_counts_anchor_injections_from_blocking_errors():
+    """The shape the anchor channel actually arrives in. Reading only
+    `attachment.content` made it invisible to ROI for its whole first month."""
+    lines = [_anchor_blocking_error("- #7 [failure] pool_size must stay 1"),
+             _assistant_get(7)]
+    out = roi.parse_transcript(lines, _resolver({}))
+    assert out[("project", 7)]["injected"] == 1
+    assert out[("project", 7)]["by_channel"]["anchor"]["injected"] == 1
+    assert out[("project", 7)]["used"] == 2
+
+
+def test_bare_string_blocking_error_is_read_too():
+    entry = json.loads(_anchor_blocking_error("- #3 [bugfix] flat error shape"))
+    entry["attachment"]["blockingError"] = \
+        entry["attachment"]["blockingError"]["blockingError"]
+    out = roi.parse_transcript([json.dumps(entry)], _resolver({}))
+    assert out[("project", 3)]["by_channel"]["anchor"]["injected"] == 1
+
+
+# --- channel split ----------------------------------------------------------- #
+
+def test_parse_splits_the_two_channels_of_one_memory():
+    """Same memory, both channels, one session: the totals stay whole and the
+    breakdown says which path delivered what."""
+    lines = [_attachment("- #7 [bugfix] pool_size must stay 1"),
+             _anchor_tool_result("- #7 [bugfix] pool_size must stay 1")]
+    rec = roi.parse_transcript(lines, _resolver({}))[("project", 7)]
+    assert rec["injected"] == 2
+    assert rec["by_channel"]["recall"]["injected"] == 1
+    assert rec["by_channel"]["anchor"]["injected"] == 1
+    assert (rec["by_channel"]["recall"]["tokens"]
+            + rec["by_channel"]["anchor"]["tokens"] == rec["tokens"])
+
+
+def test_scan_writes_one_row_per_channel(root, conn):
+    tdir = _tdir(root)
+    (tdir / "s9.jsonl").write_text(
+        _attachment("- #4 [decision] scan me entry") + "\n"
+        + _anchor_tool_result("- #4 [decision] scan me entry") + "\n"
+        + _anchor_tool_result("- #5 [failure] only the anchor channel") + "\n",
+        encoding="utf-8")
+    assert roi.scan_project(conn, root, resolve_content=_resolver({})) == (1, 0)
+    rows = {(r["memory_id"], r["channel"]): r["injected"]
+            for r in conn.execute("SELECT * FROM recall_roi")}
+    assert rows == {(4, "recall"): 1, (4, "anchor"): 1, (5, "anchor"): 1}
+    chans = {c["channel"]: c for c in roi.channel_rows(conn)}
+    assert chans["anchor"]["injected"] == 2 and chans["anchor"]["memories"] == 2
+    assert chans["recall"]["injected"] == 1
+
+
+def test_format_summary_breaks_down_by_channel(root, conn):
+    tdir = _tdir(root)
+    (tdir / "s10.jsonl").write_text(
+        _anchor_tool_result("- #4 [failure] anchored dead end") + "\n"
+        + _attachment("- #5 [decision] recalled by prompt") + "\n", encoding="utf-8")
+    roi.scan_project(conn, root, resolve_content=_resolver({}))
+    text = roi.format_summary(conn)
+    assert "by channel:" in text and "anchor" in text and "recall" in text
+
+
+def test_summary_hides_the_breakdown_when_one_channel_did_everything(root, conn):
+    tdir = _tdir(root)
+    (tdir / "s11.jsonl").write_text(
+        _attachment("- #4 [decision] the only channel here") + "\n", encoding="utf-8")
+    roi.scan_project(conn, root, resolve_content=_resolver({}))
+    assert "by channel:" not in roi.format_summary(conn)

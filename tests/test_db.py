@@ -104,3 +104,53 @@ def test_migrates_single_column_fts_and_keeps_old_rows_indexed(tmp_path):
         "SELECT COUNT(*) AS n FROM memories_fts WHERE memories_fts MATCH 'vacuum'"
     ).fetchone()["n"] == 1
     conn.close()
+
+
+def test_migrates_recall_roi_to_per_channel_rows(tmp_path):
+    """`channel` sits in the primary key, so the table is rebuilt. Rows mined
+    before the split are kept and labelled 'unknown' — they really did mix both
+    channels — and the scan history is dropped so they get re-mined for real."""
+    path = tmp_path / ".memguard" / "memory.db"
+    path.parent.mkdir()
+    old = sqlite3.connect(str(path))
+    old.executescript(
+        "CREATE TABLE recall_roi (session_id TEXT NOT NULL, "
+        "scope TEXT NOT NULL DEFAULT 'project', memory_id INTEGER NOT NULL, "
+        "injected INTEGER NOT NULL DEFAULT 1, used INTEGER NOT NULL DEFAULT 0, "
+        "tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session_id, scope, memory_id));"
+        "CREATE TABLE roi_scans (session_id TEXT PRIMARY KEY, "
+        "file_size INTEGER NOT NULL DEFAULT 0, "
+        "scanned_at TEXT NOT NULL DEFAULT (datetime('now')));")
+    old.execute("INSERT INTO recall_roi (session_id, memory_id, injected, used, tokens) "
+                "VALUES ('s1', 7, 3, 2, 120)")
+    old.execute("INSERT INTO roi_scans (session_id, file_size) VALUES ('s1', 4096)")
+    old.commit()
+    old.close()
+
+    conn = db.connect(path)
+    row = conn.execute("SELECT * FROM recall_roi").fetchone()
+    assert row["channel"] == "unknown"
+    assert (row["injected"], row["used"], row["tokens"]) == (3, 2, 120)
+    assert conn.execute("SELECT COUNT(*) AS n FROM roi_scans").fetchone()["n"] == 0
+    # the new key admits both channels of one memory in one session
+    conn.executemany(
+        "INSERT INTO recall_roi (session_id, scope, memory_id, channel, injected) "
+        "VALUES (?, 'project', 9, ?, 1)", [("s2", "recall"), ("s2", "anchor")])
+    conn.commit()
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM recall_roi WHERE memory_id = 9").fetchone()["n"] == 2
+    conn.close()
+
+
+def test_recall_roi_migration_is_idempotent(tmp_path):
+    path = tmp_path / ".memguard" / "memory.db"
+    path.parent.mkdir()
+    db.connect(path).close()
+    conn = db.connect(path)
+    conn.execute("INSERT INTO recall_roi (session_id, memory_id, channel) "
+                 "VALUES ('s1', 1, 'anchor')")
+    conn.commit()
+    conn.close()
+    conn = db.connect(path)
+    assert conn.execute("SELECT COUNT(*) AS n FROM recall_roi").fetchone()["n"] == 1
+    conn.close()

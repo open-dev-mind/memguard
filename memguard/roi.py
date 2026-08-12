@@ -82,16 +82,24 @@ def _overlaps(content: str, blob: str) -> bool:
 def _injection_texts(entry: dict) -> list[str]:
     """Every place an injected memguard block can sit in a transcript entry.
 
-    SessionStart/UserPromptSubmit injections arrive as `attachment` entries.
-    The PostToolUse anchor block does not: exit 2 puts it on the tool's error
-    result, which lands as a `tool_result` on a user-role entry — so both
-    shapes have to be read or that channel would never appear in ROI at all.
+    SessionStart/UserPromptSubmit injections arrive as `attachment` entries
+    carrying `content`. The PostToolUse anchor block arrives as an attachment
+    too, but a different one: exit 2 makes it a `hook_blocking_error`, whose
+    text sits in `blockingError` (a dict wrapping a string of the same name,
+    or the bare string) and never in `content`. Measured against real
+    transcripts, not assumed — reading `content` alone made the whole anchor
+    channel invisible to ROI. The `tool_result` shape below is kept because
+    older transcripts do carry the block there.
     A user-role entry's plain text is deliberately NOT read: that is the
     user's own prompt, and a prompt quoting a block is not an injection.
     """
     etype = entry.get("type")
     if etype == "attachment":
-        return [str((entry.get("attachment") or {}).get("content") or "")]
+        att = entry.get("attachment") or {}
+        err = att.get("blockingError")
+        if isinstance(err, dict):
+            err = err.get("blockingError")
+        return [str(att.get("content") or ""), str(err or "")]
     if etype != "user":
         return []
     content = (entry.get("message") or {}).get("content")
@@ -111,12 +119,14 @@ def _injection_texts(entry: dict) -> list[str]:
 
 
 def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
-    """(scope, memory_id) -> {injected, used, tokens} for one session transcript.
+    """(scope, memory_id) -> {injected, used, tokens, by_channel} for one session.
 
     Injections come from the hook blocks a transcript carries — `<memguard-recall>`
     on an attachment, `<memguard-anchor>` on a tool result (only 0.3.0+ blocks
-    carry `#id`; older ones are unattributable and skipped), so both retrieval
-    channels are costed the same way. Usage signals come from `assistant` entries.
+    carry `#id`; older ones are unattributable and skipped). Both channels are
+    costed the same way, but `by_channel` keeps them apart, because "the anchor
+    channel fires and what it delivers gets read" is otherwise unanswerable
+    from the totals. Usage signals come from `assistant` entries.
     Order inside the session is deliberately ignored: one flat pass, and a
     memory_get anywhere in the session counts for an injection anywhere.
     """
@@ -135,15 +145,20 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
             for content in _injection_texts(entry):
                 if "<memguard-" not in content:
                     continue
-                for _tag, block in _BLOCK_RE.findall(content):
+                for tag, block in _BLOCK_RE.findall(content):
                     for line in block.splitlines():
                         m = _ITEM_RE.match(line.strip("\r"))
                         if not m:
                             continue
                         key = ("user" if m.group(1) else "project", int(m.group(2)))
-                        rec = inj.setdefault(key, {"injected": 0, "tokens": 0})
+                        rec = inj.setdefault(key, {"injected": 0, "tokens": 0,
+                                                   "by_channel": {}})
+                        tokens = count_tokens(line)
                         rec["injected"] += 1
-                        rec["tokens"] += count_tokens(line)
+                        rec["tokens"] += tokens
+                        ch = rec["by_channel"].setdefault(tag, {"injected": 0, "tokens": 0})
+                        ch["injected"] += 1
+                        ch["tokens"] += tokens
         elif etype == "assistant":
             content = (entry.get("message") or {}).get("content")
             if isinstance(content, str):
@@ -307,11 +322,16 @@ def scan_project(conn: sqlite3.Connection, root: Path, *, max_files: int = 20,
             continue
         results = parse_transcript(lines, resolve)
         conn.execute("DELETE FROM recall_roi WHERE session_id = ?", (sid,))
+        # One row per channel. `used` is a session-wide signal, so both rows of
+        # a memory that arrived twice carry the same verdict: the transcript
+        # shows that the agent used the memory, never which delivery it read.
         conn.executemany(
-            "INSERT INTO recall_roi (session_id, scope, memory_id, injected, used, tokens) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            [(sid, scope, mid, rec["injected"], rec["used"], rec["tokens"])
-             for (scope, mid), rec in results.items()])
+            "INSERT INTO recall_roi "
+            "(session_id, scope, memory_id, channel, injected, used, tokens) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(sid, scope, mid, channel, per["injected"], rec["used"], per["tokens"])
+             for (scope, mid), rec in results.items()
+             for channel, per in rec["by_channel"].items()])
         conn.execute(
             "INSERT INTO roi_scans (session_id, file_size) VALUES (?, ?) "
             "ON CONFLICT(session_id) DO UPDATE SET file_size = excluded.file_size, "
@@ -359,6 +379,22 @@ def summary_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         "ORDER BY wasted DESC, injected DESC").fetchall()
 
 
+def channel_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Per-channel totals: what each retrieval path delivered and how it landed.
+
+    The point of the split is that the two channels answer to different
+    designs — recall picks by similarity to a prompt, the anchor channel by the
+    file being edited — so a channel that injects a lot and is never read is a
+    finding about that channel, not about the memories it happened to carry.
+    """
+    return conn.execute(
+        "SELECT channel, COUNT(DISTINCT scope || ':' || memory_id) AS memories, "
+        "SUM(injected) AS injected, SUM(tokens) AS tokens, "
+        "SUM(CASE WHEN used = 0 THEN tokens ELSE 0 END) AS wasted, "
+        "SUM(CASE WHEN used > 0 THEN injected ELSE 0 END) AS used_injections "
+        "FROM recall_roi GROUP BY channel ORDER BY injected DESC").fetchall()
+
+
 def format_summary(conn: sqlite3.Connection,
                    resolve_content: Optional[Resolver] = None) -> str:
     """ASCII-only summary (Windows consoles mangle anything fancier)."""
@@ -373,6 +409,14 @@ def format_summary(conn: sqlite3.Connection,
     lines = [f"Recall ROI: {total_inj} injection(s) of {len(rows)} memorie(s); "
              f"{used_n}/{len(rows)} ever used; ~{total_tok} tokens injected, "
              f"~{wasted} wasted"]
+    chans = channel_rows(conn)
+    if len(chans) > 1:
+        lines.append("  by channel:")
+        for c in chans:
+            share = (c["used_injections"] / c["injected"]) if c["injected"] else 0
+            lines.append(f"    {c['channel']:<8} {c['injected']:>4} injection(s) of "
+                         f"{c['memories']} memorie(s), ~{c['tokens']} tokens, "
+                         f"{share:.0%} landed in a session that used them")
     dead = [r for r in rows if not r["used_sessions"]]
     if dead:
         lines.append("  injected but never used:")

@@ -81,6 +81,31 @@ CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF content, intent ON memo
 END;
 """
 
+# Kept apart from _SCHEMA for the same reason as _FTS_SCHEMA: the channel
+# migration has to re-create exactly this table, because `channel` sits in the
+# primary key and SQLite cannot ALTER one in place.
+_ROI_SCHEMA = """\
+-- WP6 ROI loop: per-session outcome of every recall injection, mined offline
+-- from Claude Code transcripts (roi.py). used: 0 = never consumed, 1 = content
+-- overlap in assistant text, 2 = explicit fetch by id. Aggregates over this
+-- table demote memories that keep getting injected but never used.
+-- channel: which retrieval path delivered it ('recall' = prompt/session-start,
+-- 'anchor' = post-edit). It is part of the key, not a plain column, because
+-- the two channels cost tokens independently and a memory can arrive through
+-- both in one session; 'unknown' marks rows mined before the split existed.
+CREATE TABLE IF NOT EXISTS recall_roi (
+    session_id   TEXT NOT NULL,
+    scope        TEXT NOT NULL DEFAULT 'project',
+    memory_id    INTEGER NOT NULL,
+    channel      TEXT NOT NULL DEFAULT 'recall',
+    injected     INTEGER NOT NULL DEFAULT 1,
+    used         INTEGER NOT NULL DEFAULT 0,
+    tokens       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, scope, memory_id, channel)
+);
+
+"""
+
 _SCHEMA = _SCHEMA_HEAD + _FTS_SCHEMA + """\
 -- WP8: overflow vectors. The embedding model caps its input, so a memory
 -- longer than that cap used to have an invisible tail: stored, full-text
@@ -130,20 +155,7 @@ CREATE TABLE IF NOT EXISTS recall_log (
     PRIMARY KEY (session_id, scope, memory_id)
 );
 
--- WP6 ROI loop: per-session outcome of every recall injection, mined offline
--- from Claude Code transcripts (roi.py). used: 0 = never consumed, 1 = content
--- overlap in assistant text, 2 = explicit fetch by id. Aggregates over this
--- table demote memories that keep getting injected but never used.
-CREATE TABLE IF NOT EXISTS recall_roi (
-    session_id   TEXT NOT NULL,
-    scope        TEXT NOT NULL DEFAULT 'project',
-    memory_id    INTEGER NOT NULL,
-    injected     INTEGER NOT NULL DEFAULT 1,
-    used         INTEGER NOT NULL DEFAULT 0,
-    tokens       INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (session_id, scope, memory_id)
-);
-
+""" + _ROI_SCHEMA + """\
 -- Which transcript files were already mined, keyed by size so a grown file
 -- (session continued) is rescanned and an unchanged one is skipped.
 CREATE TABLE IF NOT EXISTS roi_scans (
@@ -437,6 +449,30 @@ def _migrate_fts(conn: sqlite3.Connection) -> None:
         + "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
 
 
+def _migrate_recall_roi(conn: sqlite3.Connection) -> None:
+    """Split ROI rows by retrieval channel on a DB that predates the column.
+
+    `channel` belongs in the primary key, and SQLite cannot ALTER one, so the
+    table is rebuilt. Existing rows are kept and labelled 'unknown' rather than
+    assigned to a channel: they were mined when both channels landed in one
+    row, so calling them 'recall' would invent a fact. `roi_scans` is cleared
+    so the next scan re-mines the transcripts still on disk and replaces those
+    rows with real per-channel ones; sessions older than the scan window keep
+    the honest 'unknown'.
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(recall_roi)")}
+    if not cols or "channel" in cols:
+        return
+    conn.executescript(
+        "ALTER TABLE recall_roi RENAME TO recall_roi_old;"
+        + _ROI_SCHEMA +
+        "INSERT INTO recall_roi (session_id, scope, memory_id, channel, injected, used, tokens)"
+        " SELECT session_id, scope, memory_id, 'unknown', injected, used, tokens"
+        " FROM recall_roi_old;"
+        "DROP TABLE recall_roi_old;"
+        "DELETE FROM roi_scans;")
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Idempotent, additive migration: ALTER in any column an old DB is missing."""
     have = {r["name"] for r in conn.execute("PRAGMA table_info(memories)")}
@@ -444,6 +480,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         if name not in have:
             conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
     _migrate_fts(conn)
+    _migrate_recall_roi(conn)
 
 
 def _guard_create(p: Path) -> None:
