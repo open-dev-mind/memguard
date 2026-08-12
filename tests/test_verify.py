@@ -124,6 +124,41 @@ def test_stop_hook_allows_when_disabled(root, tmp_path):
     assert code == 0
 
 
+# --- mentioned, not claimed ------------------------------------------------ #
+
+def test_quoted_hypothetical_claim_is_not_a_claim(tmp_path):
+    """The check's first firing ever: a reply explaining the mechanism, quoting
+    the very sentence it catches. Talking about the trap is not falling in it."""
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        'Od teraz hook działa też na mnie: jeśli kiedyś napiszę '
+        '„zapisałem to do pamięci" bez wywołania, tura zostanie zablokowana.'))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_backticked_tool_name_is_not_a_claim(tmp_path):
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        "The stop branch now calls `memory_add` nowhere; it only reads the transcript."))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_quoted_object_still_leaves_a_real_claim(tmp_path):
+    """Guard against over-stripping: the verb and 'memory' sit outside the
+    quotes, so blanking the quoted object must not hide the claim."""
+    payload = _transcript(tmp_path, _user("go"),
+                          _assistant('I saved the note about "the parser" to memory.'))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
+
+
+def test_stray_quote_does_not_swallow_the_reply(tmp_path):
+    """One unclosed quote must blank nothing — otherwise a single " would be a
+    blanket exemption for everything after it."""
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        'The flag is called "verify.enabled and I saved that decision to memory.'))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
+
+
 # --- firing log ------------------------------------------------------------ #
 
 def _fires(conn):

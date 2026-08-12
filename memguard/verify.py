@@ -64,6 +64,31 @@ _CATEGORIES = {
 }
 
 
+# Quoted and backticked text is *mentioned*, not claimed. The first firing this
+# check ever produced (2026-08-13, minutes after it was armed) was its own regex
+# tripping over a reply that quoted the sentence it catches — and a repo whose
+# subject is this mechanism discusses it constantly, so the meta-conversation
+# would have dominated the corpus. Stripping the spans costs no detection: in
+# ordinary phrasing the verb and the object sit outside the quotes (saved the
+# note about "X" to memory still matches).
+# Each alternative is single-line and needs its closing mark, so one stray quote
+# blanks nothing instead of eating the rest of the reply.
+# A typographic opener closed by a straight quote is not a typo but the common
+# case in Polish prose, and the firing that prompted this was exactly that shape
+# — so the closer is either mark, not the matching one.
+_QUOTED = re.compile(
+    r"[„“][^„“”\"\n]*[”\"]"
+    r"|\"[^\"\n]*\""
+    r"|`[^`\n]*`")
+
+
+def _spoken(text: str) -> str:
+    """*text* with quoted spans and code spans blanked, so only what the reply
+    actually asserts is matched. Blanked, not deleted — removing them outright
+    would fuse the words on either side into a claim neither of them made."""
+    return _QUOTED.sub(" ", text)
+
+
 def _is_user_prompt(entry: dict) -> bool:
     """A real user turn, not a tool_result carried on a user-role message."""
     if entry.get("type") != "user":
@@ -144,9 +169,10 @@ def unbacked_claims(payload: dict, cfg: dict) -> list[str]:
     text, tools = turn
     if not text.strip():
         return []
+    asserted = _spoken(text)
     return [
         name for name, spec in _CATEGORIES.items()
-        if spec["claim"].search(text)
+        if spec["claim"].search(asserted)
         and not _tool_ran(tools, spec["tool_suffix"], spec["bash"])
     ]
 
