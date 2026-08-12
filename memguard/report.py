@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 
 from memguard import rules as rules_mod
+from memguard import verify as verify_mod
+from memguard.config import load_config
 from memguard.memory import _ACTIVE  # one definition of "active" for the whole codebase
 
 
@@ -154,8 +156,11 @@ def _stale_active_section(conn, root: Optional[Path]) -> list[str]:
 
 def _rules_section(conn, root: Optional[Path]) -> list[str]:
     loaded = rules_mod.load_rules(root)
+    # Claim checks share the table but are not rules.yaml rules; without this
+    # filter every one of their firings would be listed as a "(removed rule)".
     fires = {(r["rule_id"], r["kind"]): r["n"] for r in conn.execute(
-        "SELECT rule_id, kind, COUNT(*) AS n FROM rule_events GROUP BY rule_id, kind")}
+        "SELECT rule_id, kind, COUNT(*) AS n FROM rule_events "
+        "WHERE kind != ? GROUP BY rule_id, kind", (verify_mod.RULE_KIND,))}
     total_by_rule: dict[str, int] = {}
     for (rid, _kind), n in fires.items():
         total_by_rule[rid] = total_by_rule.get(rid, 0) + n
@@ -171,6 +176,28 @@ def _rules_section(conn, root: Optional[Path]) -> list[str]:
               if rid not in {r.id for r in loaded}}
     for rid, n in sorted(orphan.items(), key=lambda kv: -kv[1]):
         lines.append(f"  [gone] {rid:<22} {'(removed rule)':<20} {n} firing(s)")
+    return lines
+
+
+def _claims_section(conn, root: Optional[Path]) -> list[str]:
+    """Confabulated claims caught at Stop, and — first — whether the check was
+    even armed. A firing count alone cannot tell "the agent never claimed an
+    action it skipped" from "nobody ever switched this on", and for its whole
+    existence up to 2026-08-13 this hook was the second case while looking
+    like the first. Reporting the state is what makes the zero readable."""
+    enabled = bool((load_config(root).get("verify") or {}).get("enabled", False))
+    rows = list(conn.execute(
+        "SELECT rule_id, COUNT(*) AS n, MIN(created_at) AS since FROM rule_events "
+        "WHERE kind = ? GROUP BY rule_id ORDER BY n DESC", (verify_mod.RULE_KIND,)))
+    if not enabled and not rows:
+        return ["Claim checks: off - unmeasured (verify.enabled is false)"]
+    state = "on" if enabled else "off (past firings below)"
+    if not rows:
+        return [f"Claim checks: {state} - no unbacked claim caught yet"]
+    total = sum(r["n"] for r in rows)
+    since = min(r["since"] for r in rows)
+    lines = [f"Claim checks: {state} - {total} unbacked claim(s) since {since}"]
+    lines.append("  " + ", ".join(f"{r['rule_id']}:{r['n']}" for r in rows))
     return lines
 
 
@@ -195,7 +222,7 @@ def build_report(conn: sqlite3.Connection, root: Optional[Path],
     summarised too (memory + recall; rules stay project-only)."""
     sections = [_memory_section(conn), _recall_section(conn), _roi_section(conn),
                 _stale_active_section(conn, root), _rules_section(conn, root),
-                _actions_section(conn)]
+                _claims_section(conn, root), _actions_section(conn)]
     if user_conn is not None:
         sections.append(_memory_section(user_conn, "User memory"))
         sections.append(_recall_section(user_conn, "User recall"))

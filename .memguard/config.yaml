@@ -27,3 +27,5 @@ consult:                # konsultacja panelowa (narzędzie consult / memguard co
   models_ttl_h: 24      # cache katalogu modeli (memguard models)
 rules:
   allow_self_edit: false   # straż H1: rules.yaml/config.yaml edytuje człowiek
+verify:                 # Stop hook: blokuj turę, gdy odpowiedź twierdzi coś, czego nie zrobiła
+  enabled: true

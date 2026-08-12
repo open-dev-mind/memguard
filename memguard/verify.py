@@ -21,10 +21,17 @@ import re
 from pathlib import Path
 from typing import Optional
 
+# Firings are logged under `kind` so the report can tell them apart from
+# rules.yaml rules, which are the only thing `rule_events` held before.
+RULE_KIND = "verify"
+
 # One category per (claim in prose) -> (tool that would make it true). A claim
-# with no matching tool call this turn is a mismatch.
+# with no matching tool call this turn is a mismatch. `rule_id` is the stable
+# name of that category in the firing log — prose keys read well in the warning
+# but would silently re-bucket every past firing if the wording ever changed.
 _CATEGORIES = {
     "a memory": {
+        "rule_id": "verify:memory",
         # the (?!\.[A-Za-z]) lookahead keeps filenames like memory.py from
         # reading as a claim ("added a helper in memory.py" is not a save)
         "claim": re.compile(
@@ -36,6 +43,7 @@ _CATEGORIES = {
         "bash": re.compile(r"memguard\s+add\b"),
     },
     "the handoff": {
+        "rule_id": "verify:handoff",
         "claim": re.compile(
             r"\b(updated|set|saved|wrote)\b[^.]{0,25}\bhandoff\b|"
             r"\bhandoff\b[^.]{0,25}\b(updated|saved|set)\b|"
@@ -45,6 +53,7 @@ _CATEGORIES = {
         "bash": re.compile(r"memguard\s+handoff\b"),
     },
     "an open question": {
+        "rule_id": "verify:question",
         "claim": re.compile(
             r"\b(opened|added|logged|recorded)\b[^.]{0,30}\bquestion|"
             r"\bquestion_add\b|otwar\w*[^.]{0,20}pytani",
@@ -117,32 +126,44 @@ def _tool_ran(tools: list[dict], suffix, bash_rx: re.Pattern) -> bool:
     return False
 
 
-def verify_claims(payload: dict, cfg: dict) -> Optional[str]:
-    """Warning text when the final message claims an action the turn never took."""
+def unbacked_claims(payload: dict, cfg: dict) -> list[str]:
+    """Category names the final message claims without a backing tool call."""
     if not (cfg.get("verify") or {}).get("enabled", False):
-        return None
+        return []
     if payload.get("stop_hook_active"):
-        return None  # we already nudged once this turn — never loop
+        return []  # we already nudged once this turn — never loop
     transcript = payload.get("transcript_path")
     if not transcript:
-        return None
+        return []
     try:
         turn = _last_turn(transcript)
     except OSError:
-        return None
+        return []
     if turn is None:
-        return None
+        return []
     text, tools = turn
     if not text.strip():
-        return None
-    missing = [
+        return []
+    return [
         name for name, spec in _CATEGORIES.items()
         if spec["claim"].search(text)
         and not _tool_ran(tools, spec["tool_suffix"], spec["bash"])
     ]
-    if not missing:
-        return None
-    claims = ", ".join(missing)
+
+
+def rule_ids_for(names: list[str]) -> list[str]:
+    """Firing-log ids for the categories *names*, for `memguard report`."""
+    return [_CATEGORIES[n]["rule_id"] for n in names if n in _CATEGORIES]
+
+
+def note_for(names: list[str]) -> str:
+    claims = ", ".join(names)
     return (f"your reply says you updated {claims}, but no matching tool call "
             f"ran this turn. Either make the call now (memory_add / handoff / "
             f"questions) or correct the reply so it does not claim it.")
+
+
+def verify_claims(payload: dict, cfg: dict) -> Optional[str]:
+    """Warning text when the final message claims an action the turn never took."""
+    names = unbacked_claims(payload, cfg)
+    return note_for(names) if names else None

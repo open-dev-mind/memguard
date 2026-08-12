@@ -49,21 +49,25 @@ def _connect(root: Optional[Path]):
     return db.connect(root / db.DIR_NAME / db.DB_NAME, create=False)
 
 
-def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> None:
-    """Log each fired rule for `memguard report`; never let it break the hook.
+def _record_fired_ids(root: Optional[Path], rule_ids: list[str], kind: str) -> None:
+    """Log firings for `memguard report`; never let it break the hook.
     The whole body is guarded: a corrupt DB raising sqlite3.DatabaseError here
     must not turn an already-made BLOCK verdict into an ALLOW."""
     try:
         conn = _connect(root)
         try:
-            for reason in reasons:
-                rid = rules.rule_id_of(reason)
-                if rid:
-                    report.record_rule_event(conn, rid, kind)
+            for rid in rule_ids:
+                report.record_rule_event(conn, rid, kind)
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - reporting must not affect enforcement
         pass
+
+
+def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> None:
+    """Log each fired rules.yaml rule, named in its own reason text."""
+    ids = (rules.rule_id_of(reason) for reason in reasons)
+    _record_fired_ids(root, [rid for rid in ids if rid], kind)
 
 
 def _record_action(root: Optional[Path], payload: dict, decision: str,
@@ -746,8 +750,11 @@ def handle_hook(event: str, payload: dict,
             if reason:
                 _record_rule_fires(root, [reason], "before_stop")
                 return (2, "", f"MemGuard: {reason}")
-            note = verify.verify_claims(payload, load_config(root))
-            return (2, "", f"MemGuard: {note}") if note else (0, "", "")
+            claimed = verify.unbacked_claims(payload, load_config(root))
+            if claimed:
+                _record_fired_ids(root, verify.rule_ids_for(claimed), verify.RULE_KIND)
+                return (2, "", f"MemGuard: {verify.note_for(claimed)}")
+            return (0, "", "")
         if event == "session-start":
             _roi_autoscan(root)
             parts = [worklog_index(root, payload, client=client),

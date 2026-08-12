@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 
-from memguard import verify
+from memguard import report, verify
 from memguard.hooks import handle_hook
 
 _ON = {"verify": {"enabled": True}}
@@ -122,6 +122,58 @@ def test_stop_hook_allows_when_disabled(root, tmp_path):
                  + json.dumps(_assistant("Saved it to memory.")), encoding="utf-8")
     code, _out, _err = handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
     assert code == 0
+
+
+# --- firing log ------------------------------------------------------------ #
+
+def _fires(conn):
+    return {r["rule_id"]: r["n"] for r in conn.execute(
+        "SELECT rule_id, COUNT(*) AS n FROM rule_events WHERE kind = ? GROUP BY rule_id",
+        (verify.RULE_KIND,))}
+
+
+def _enable(root):
+    (root / ".memguard" / "config.yaml").write_text(
+        "verify:\n  enabled: true\n", encoding="utf-8")
+
+
+def test_firing_is_logged_per_category(conn, root, tmp_path):
+    _enable(root)
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps(_user("go")) + "\n" + json.dumps(
+        _assistant("Saved it to memory and updated the handoff.")), encoding="utf-8")
+    code, _out, _err = handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
+    assert code == 2
+    assert _fires(conn) == {"verify:memory": 1, "verify:handoff": 1}
+
+
+def test_backed_claim_logs_nothing(conn, root, tmp_path):
+    _enable(root)
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps(_user("go")) + "\n" + json.dumps(
+        _assistant("Saved it to memory.", "mcp__memguard__memory_add")), encoding="utf-8")
+    code, _out, _err = handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
+    assert code == 0 and _fires(conn) == {}
+
+
+def test_report_separates_off_from_never_fired(conn, root, tmp_path):
+    """The blind spot this log exists to close: a zero means nothing unless the
+    report also says whether the check was armed."""
+    assert "Claim checks: off - unmeasured" in report.build_report(conn, root)
+    _enable(root)
+    assert "no unbacked claim caught yet" in report.build_report(conn, root)
+
+
+def test_report_counts_firings_and_keeps_them_out_of_rules(conn, root, tmp_path):
+    _enable(root)
+    p = tmp_path / "t.jsonl"
+    p.write_text(json.dumps(_user("go")) + "\n"
+                 + json.dumps(_assistant("Saved it to memory.")), encoding="utf-8")
+    handle_hook("stop", {"cwd": str(root), "transcript_path": str(p)})
+    rep = report.build_report(conn, root)
+    assert "Claim checks: on - 1 unbacked claim(s) since" in rep
+    assert "verify:memory:1" in rep
+    assert "(removed rule)" not in rep  # not a rules.yaml rule, must not read as one
 
 
 def test_no_transcript_path_is_quiet():
