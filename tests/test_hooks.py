@@ -864,7 +864,7 @@ def test_anchor_block_respects_token_budget(root, conn, cfg):
     _anchored(conn, cfg, "first fact about the module " * 5, "a.py")
     _anchored(conn, cfg, "second fact about the module " * 5, "a.py")
     (root / "a.py").write_text("z = 3", encoding="utf-8")
-    _write_cfg(root, "anchor_recall:\n  budget_tokens: 65\n")  # header + exactly one line
+    _write_cfg(root, "anchor_recall:\n  budget_tokens: 83\n")  # header + exactly one line
     _code, _out, err = handle_hook("post-tool-use",
                                    {"tool_name": "Edit", "cwd": str(root), "session_id": "s5",
                                     "tool_input": {"file_path": str(root / "a.py")}})

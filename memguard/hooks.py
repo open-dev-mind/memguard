@@ -526,7 +526,9 @@ def anchor_block(root: Optional[Path], payload: dict) -> str:
             return ""
         budget = int(cfg.get("budget_tokens", 300))
         header = (f"<memguard-anchor>The edit to {rel} went through. Memory "
-                  f"anchored to this file (check it before building on this change):")
+                  f"anchored to this file (check it before building on this "
+                  f"change; if one contradicts the code, the code wins - "
+                  f"memory_add supersedes=N):")
         used = count_tokens(header)
         lines, kept = [header], []
         for r in hits[:int(cfg.get("limit", 2))]:
