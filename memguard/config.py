@@ -88,9 +88,9 @@ DEFAULTS: dict[str, Any] = {
         # Entries are "provider/model-id" — paid models are a human decision
         # made here, never picked by the agent. Defaults are free NIM models.
         "enabled": True,
-        "panel": ["nvidia/deepseek-ai/deepseek-v4-flash",
-                  "nvidia/z-ai/glm-5.2",
-                  "nvidia/minimaxai/minimax-m2.7"],
+        "panel": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+                  "nvidia/minimaxai/minimax-m3.1-flash",
+                  "nvidia/meta/muse-glimmer-30b"],
         "system": None,                # override the built-in system prompt
         "temperature": 0.4,
         "max_tokens": 4000,
@@ -105,6 +105,19 @@ DEFAULTS: dict[str, Any] = {
         "max_files": 20,        # newest transcripts considered per scan
         "penalty": 0.05,        # zero-ROI memories must clear min_score+penalty
         "min_injections": 3,    # don't judge a memory before this many injections
+    },
+    "contrast": {
+        # `memguard contrast`: replay recalled memories against the prompts
+        # they were recalled for, with and without them. Manual command only.
+        # Generator and judge must be different model families, or the judge
+        # grades its own phrasing. Free NIM models; paid ones are your call.
+        "generator": "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+        "judge": "nvidia/minimaxai/minimax-m3.1-flash",
+        "temperature": 0.7,
+        "max_tokens": 1500,
+        "timeout_s": 120,
+        "concurrency": 2,       # free NIM answers 429 above this
+        "retries": 6,
     },
     "nudge": {
         # When the session transcript grows past the threshold, inject a

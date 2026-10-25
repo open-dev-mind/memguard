@@ -280,9 +280,9 @@ def test_default_config_yaml_carries_consult_section(tmp_path):
     cfg = yaml.safe_load((tmp_path / DIR_NAME / "config.yaml")
                          .read_text(encoding="utf-8"))
     # default panel is free NIM only; paid entries stay commented examples
-    assert cfg["consult"]["panel"] == ["nvidia/deepseek-ai/deepseek-v4-flash",
-                                      "nvidia/z-ai/glm-5.2",
-                                      "nvidia/minimaxai/minimax-m2.7"]
+    assert cfg["consult"]["panel"] == ["nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+                                      "nvidia/minimaxai/minimax-m3.1-flash",
+                                      "nvidia/meta/muse-glimmer-30b"]
     assert cfg["consult"]["timeout_s"] == 480
 
 

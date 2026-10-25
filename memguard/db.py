@@ -255,6 +255,24 @@ CREATE TABLE IF NOT EXISTS action_log (
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_action_log_created ON action_log (created_at);
+
+-- `memguard contrast`: did a recalled memory change a model's answer to the
+-- prompt it was recalled for? Keyed by a hash of the prompt, never its text:
+-- transcripts hold whatever the user typed, and this table only needs to know
+-- a sample was already judged.
+CREATE TABLE IF NOT EXISTS contrast_results (
+    session_id   TEXT NOT NULL,
+    prompt_hash  TEXT NOT NULL,
+    scope        TEXT NOT NULL DEFAULT 'project',
+    memory_id    INTEGER NOT NULL,
+    a_score      INTEGER NOT NULL,          -- applies-score without the memory
+    b_score      INTEGER NOT NULL,          -- applies-score with it
+    verdict      TEXT NOT NULL,             -- changed|redundant|no_effect
+    generator    TEXT,
+    judge        TEXT,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (session_id, prompt_hash, scope, memory_id)
+);
 """
 
 

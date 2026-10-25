@@ -116,6 +116,15 @@ def _roi_section(conn) -> list[str]:
     return roi.format_summary(conn).splitlines()
 
 
+def _contrast_section(conn) -> list[str]:
+    """Causal counterpart of the ROI line; empty until `memguard contrast` ran."""
+    from memguard import contrast  # noqa: PLC0415 - keep report import-light
+
+    if not _scalar(conn, "SELECT COUNT(*) FROM contrast_results"):
+        return []
+    return contrast.format_summary(conn).splitlines()
+
+
 def _stale_active_section(conn, root: Optional[Path]) -> list[str]:
     """Cross-check two signals MemGuard already tracks separately but never
     against each other: `doctor:anchors` (is this memory's claim about the
@@ -221,7 +230,7 @@ def build_report(conn: sqlite3.Connection, root: Optional[Path],
     """Project report; when *user_conn* is given, the ~/.memguard store is
     summarised too (memory + recall; rules stay project-only)."""
     sections = [_memory_section(conn), _recall_section(conn), _roi_section(conn),
-                _stale_active_section(conn, root), _rules_section(conn, root),
+                _contrast_section(conn), _stale_active_section(conn, root), _rules_section(conn, root),
                 _claims_section(conn, root), _actions_section(conn)]
     if user_conn is not None:
         sections.append(_memory_section(user_conn, "User memory"))

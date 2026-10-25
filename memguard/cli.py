@@ -452,6 +452,33 @@ def roi(max_files, rescan) -> None:
 
 
 @cli.command()
+@click.option("--limit", default=20, show_default=True,
+              help="New samples to judge (4 model calls each).")
+@click.option("--max-files", default=20, show_default=True, help="Newest transcripts to read.")
+def contrast(limit, max_files) -> None:
+    """Replay recalled memories with and without them: did they change the answer?"""
+    from memguard import contrast as contrast_mod  # noqa: PLC0415
+    from memguard.llm import LLMError  # noqa: PLC0415
+
+    root = _project_root()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+
+    def show(r: dict) -> None:
+        tag = f"{'[user] ' if r['scope'] == 'user' else ''}#{r['memory_id']}"
+        click.echo(f"  {tag}: {r.get('verdict') or 'failed - ' + r['error']}")
+
+    try:
+        results = contrast_mod.run(conn, root, cfg=load_config(), limit=limit,
+                                   max_files=max_files, on_result=show)
+    except LLMError as exc:
+        raise click.ClickException(str(exc)) from exc
+    failed = sum(1 for r in results if "error" in r)
+    click.echo(f"judged {len(results) - failed} sample(s)"
+               + (f", {failed} failed (retried next run)" if failed else ""))
+    click.echo(contrast_mod.format_summary(conn))
+
+
+@cli.command()
 def report() -> None:
     """Usage report: what is stored, what gets recalled, which rules fire."""
     from memguard import report as report_mod  # noqa: PLC0415

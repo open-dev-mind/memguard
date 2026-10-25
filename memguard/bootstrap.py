@@ -63,11 +63,11 @@ context:
 consult:                # panel consultation via the consult tool (`memguard consult`)
   enabled: true
   panel:                # provider/model-id; paid entries are YOUR decision, made here
-    - nvidia/deepseek-ai/deepseek-v4-flash
-    - nvidia/z-ai/glm-5.2
-    - nvidia/minimaxai/minimax-m2.7
+    - nvidia/nvidia/nemotron-3-ultra-550b-a55b
+    - nvidia/minimaxai/minimax-m3.1-flash
+    - nvidia/meta/muse-glimmer-30b
     # - moonshot/kimi-k3            # paid (KIMI_API_KEY); thinks minutes, answers well
-    # - gemini/gemini-3.5-flash     # paid (GEMINI_API_KEY)
+    # - gemini/gemini-3.6-flash     # paid (GEMINI_API_KEY)
     # - openrouter/qwen/qwen3-coder # paid (OPENROUTER_API_KEY)
   max_tokens: 4000
   timeout_s: 480        # reasoning models can think for minutes

@@ -236,6 +236,7 @@ memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
 memguard roi                                                # ROI recallu: co wstrzyknięte vs realnie użyte
+memguard contrast --limit 20                                # czy wstrzyknięta pamięć ZMIENIŁA odpowiedź (tani model + sędzia)
 memguard similar --min-score=0.7                            # kandydaci do ręcznego supersede (nic nie scala automatycznie)
 memguard bench benchmarks/recall.yaml                       # zmierz jakość recallu (hit-rate, MRR)
 memguard gc --older-than=90d                                # podgląd staroci
@@ -349,6 +350,16 @@ atrybuuje każde wstrzyknięcie i szuka sygnałów użycia — wywołania `memor
 Wpis wstrzykiwany wielokrotnie i nigdy nieużyty dostaje karę: musi przebić
 `min_score + roi.penalty`, więc przestaje zaśmiecać kontekst. Podgląd:
 `memguard roi` (co zmarnowane, co pracuje) i sekcja w `memguard report`.
+
+**Test kontrastowy (`memguard contrast`).** Sygnał ROI jest korelacyjny: sesja
+o tym samym temacie co wpis współdzieli z nim słowa, nawet gdy wpis niczego nie
+zmienił. `contrast` sprawdza przyczynowo: bierze z transkryptów prawdziwe pary
+(prompt, przywołany wpis), tani model odpowiada raz bez wpisu i raz z nim, a sędzia
+z innej rodziny modeli ocenia każdą odpowiedź osobno, na ślepo, czy stosuje
+konkretną treść wpisu. Werdykt: `changed` (wpis zmienił odpowiedź), `redundant`
+(prompt wystarczył) albo `no_effect` (tokeny zmarnowane). 4 wywołania na próbkę,
+domyślnie darmowe modele NIM (`contrast:` w config.yaml), wynik w `memguard report`.
+W tabeli zostają tylko werdykty i hash promptu, nigdy jego treść.
 
 **Ubezpieczenie od kompakcji (`PreCompact`).** Kompakcja kontekstu to moment,
 w którym sesja gubi wątek — czego streszczenie nie zachowa, tego nie ma. Tuż
@@ -481,11 +492,11 @@ rules:
 consult:
   enabled: true
   panel:                # provider/model-id; płatne wpisy to TWOJA decyzja, podjęta tutaj
-    - nvidia/deepseek-ai/deepseek-v4-flash
-    - nvidia/z-ai/glm-5.2
-    - nvidia/minimaxai/minimax-m2.7
+    - nvidia/nvidia/nemotron-3-ultra-550b-a55b
+    - nvidia/minimaxai/minimax-m3.1-flash
+    - nvidia/meta/muse-glimmer-30b
     # - moonshot/kimi-k3            # płatny (KIMI_API_KEY); myśli minutami, odpowiada świetnie
-    # - gemini/gemini-3.5-flash     # płatny (GEMINI_API_KEY)
+    # - gemini/gemini-3.6-flash     # płatny (GEMINI_API_KEY)
     # - openrouter/qwen/qwen3-coder # płatny (OPENROUTER_API_KEY)
   max_tokens: 4000
   timeout_s: 480        # modele rozumujące potrafią myśleć minutami
