@@ -350,7 +350,7 @@ def recall_block(root: Optional[Path], payload: dict) -> str:
     limit = int(rc.get("limit", 3))
     mode = str(rc.get("mode", "auto"))
 
-    min_score = float(rc.get("min_score", 0.35))
+    min_score = float(rc.get("min_score", 0.45))
     rerank_cfg = rc.get("rerank", {})
     rerank_on = bool(rerank_cfg.get("enabled", True))
     # WP7/K5: widen the cosine pool when reranking is on, so a reranker has

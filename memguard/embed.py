@@ -5,7 +5,7 @@ Everything is best-effort by design: callers treat None/EmbedError as "work
 without vectors" — FTS5 search always keeps functioning offline and keyless.
 
 NIM specifics learned the hard way: the embeddings endpoint validates
-`input_type` ("query"/"passage" — nv-embedqa models are asymmetric) and
+`input_type` ("query"/"passage" — the retrieval models are asymmetric) and
 `encoding_format` strictly; omitting either is a 400.
 """
 
@@ -24,12 +24,13 @@ from memguard.db import blob_to_vec, vec_to_blob
 NIM_URL = "https://integrate.api.nvidia.com/v1/embeddings"
 # Reranking lives on a DIFFERENT NIM host than embeddings (ai.api.nvidia.com,
 # not integrate.api.nvidia.com) - confirmed by probing both live, not assumed.
-# The model id doubles as the URL path segment, e.g. .../nvidia/llama-nemotron-
-# rerank-1b-v2/reranking. The older llama-3.2-nv-rerankqa-1b-v2 (same family as
-# the old embedqa model) is HTTP 410 Gone since 2026-05-18 - same EOL pattern,
-# different model. Default here is its confirmed-working successor.
+# The model id doubles as the URL path segment, e.g. .../nvidia/nemotron-3.5-
+# rerank-8b/reranking. NIM retires models with HTTP 410 Gone and no notice in
+# the catalog: llama-3.2-nv-rerankqa-1b-v2 went 2026-05-18, llama-nemotron-
+# rerank-1b-v2 (with nv-embedqa-e5-v5) 2026-08-25. Rerankers are not listed in
+# /v1/models at all - only probing the endpoint tells a live one from a dead one.
 RERANK_URL_TMPL = "https://ai.api.nvidia.com/v1/retrieval/{model}/reranking"
-_DEFAULT_RERANK_MODEL = "nvidia/llama-nemotron-rerank-1b-v2"
+_DEFAULT_RERANK_MODEL = "nvidia/nemotron-3.5-rerank-8b"
 _TIMEOUT_S = 30
 
 
@@ -103,7 +104,7 @@ def embed_texts(texts: list[str], *, input_type: str = "query",
     data = _http_post_json(
         NIM_URL,
         {
-            "model": cfg["embedding"].get("model", "nvidia/nv-embedqa-e5-v5"),
+            "model": cfg["embedding"].get("model", "nvidia/nemotron-3.5-embed-8b"),
             "input": texts,
             "input_type": input_type,
             "encoding_format": "float",
@@ -141,7 +142,7 @@ def embed_passages_cached(conn: Optional[sqlite3.Connection], texts: list[str], 
     fn = embed_fn if embed_fn is not None else embed_texts
     if conn is None:
         return fn(texts, input_type="passage", cfg=cfg)
-    model = cfg["embedding"].get("model", "nvidia/nv-embedqa-e5-v5")
+    model = cfg["embedding"].get("model", "nvidia/nemotron-3.5-embed-8b")
     hashes = [_content_hash(t) for t in texts]
     cached: dict[str, list[float]] = {}
     placeholders = ",".join("?" * len(hashes))

@@ -8,7 +8,7 @@ from memguard import embed
 
 
 def _cfg(provider="auto"):
-    return {"embedding": {"provider": provider, "model": "nvidia/nv-embedqa-e5-v5",
+    return {"embedding": {"provider": provider, "model": "nvidia/nemotron-3.5-embed-8b",
                           "dim": 4, "local_model": "x"}}
 
 
@@ -144,9 +144,9 @@ def test_rerank_request_shape_and_restores_input_order(monkeypatch):
     assert scores == [-1.0, -9.0, 5.0]  # restored to REQUEST order via index
     assert seen["payload"]["query"] == {"text": "q"}
     assert seen["payload"]["passages"] == [{"text": "a"}, {"text": "b"}, {"text": "c"}]
-    assert seen["payload"]["model"] == "nvidia/llama-nemotron-rerank-1b-v2"
+    assert seen["payload"]["model"] == "nvidia/nemotron-3.5-rerank-8b"
     assert seen["url"] == ("https://ai.api.nvidia.com/v1/retrieval/"
-                           "nvidia/llama-nemotron-rerank-1b-v2/reranking")
+                           "nvidia/nemotron-3.5-rerank-8b/reranking")
     assert seen["timeout"] == 7
 
 

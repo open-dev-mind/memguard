@@ -30,15 +30,15 @@ MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "failure",
 # anywhere, here is why". Both save work; only the second one prevents it.
 _NEEDS_INTENT = {"failure"}
 _RRF_K = 60
-_DEFAULT_SUPERSEDE_THRESHOLD = 0.9
+_DEFAULT_SUPERSEDE_THRESHOLD = 0.8
 # Mem0-style NOOP: above this cosine the "new" fact is the stored fact — skip
 # the insert instead of piling up near-identical rows that recall then dedups.
 _DEFAULT_NOOP_THRESHOLD = 0.97
 
-# nv-embedqa-e5-v5 rejects inputs over 512 tokens (HTTP 400) — one long memory
-# used to abort a whole reembed run and long memories could never get vectors
-# at all. Polish + markdown runs ~2 chars/token, so 1000 chars stays safe, and a memory's head
-# carries its subject, so the truncated vector still lands recall correctly.
+# Passage size, not an API limit any more: the 512-token cap belonged to the
+# retired nv-embedqa-e5-v5 (nemotron-3.5-embed-8b takes 9000+). One vector per
+# ~1000 chars keeps a passage about one thing, so a long memory still scores
+# on the part that matches instead of a blur of everything it says.
 _EMBED_MAX_CHARS = 1000
 
 

@@ -33,12 +33,12 @@ DEFAULT_CONFIG_YAML = """\
 # MemGuard config — safe defaults; every key is optional.
 embedding:
   provider: auto        # auto | nvidia | local | none  (auto = nvidia if key set)
-  model: nvidia/nv-embedqa-e5-v5
-  dim: 1024
+  model: nvidia/nemotron-3.5-embed-8b
+  dim: 4096
 recall:                 # automatic per-prompt memory injection
   enabled: true
   mode: auto            # auto = vector recall when embeddings work, else local FTS
-  min_score: 0.35       # vector gate: below this -> silence (tune: bench --calibrate)
+  min_score: 0.45       # vector gate: below this -> silence (tune: bench --calibrate)
   style: pointer        # pointer = id + snippet, agent pulls full text via memory_query
   dedup: true           # never inject the same memory twice into one session
   budget_tokens: 500

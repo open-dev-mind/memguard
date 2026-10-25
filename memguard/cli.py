@@ -465,7 +465,7 @@ def report() -> None:
 @cli.command()
 @click.option("--min-score", default=0.7, show_default=True,
               help="Lower cosine bound (below this, treat as unrelated).")
-@click.option("--max-score", default=0.90, show_default=True,
+@click.option("--max-score", default=0.80, show_default=True,
               help="Upper cosine bound (at/above this, write-time dedup already flagged it).")
 @click.option("--limit", default=20, show_default=True, help="Max pairs to show.")
 def similar(min_score, max_score, limit) -> None:

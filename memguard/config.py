@@ -22,8 +22,8 @@ DEFAULTS: dict[str, Any] = {
     "embedding": {
         # auto = nvidia when NVIDIA_API_KEY is set, otherwise none (FTS-only).
         "provider": "auto",            # auto | nvidia | local | none
-        "model": "nvidia/nv-embedqa-e5-v5",
-        "dim": 1024,
+        "model": "nvidia/nemotron-3.5-embed-8b",
+        "dim": 4096,
         "local_model": "all-MiniLM-L6-v2",
     },
     "recall": {
@@ -34,8 +34,8 @@ DEFAULTS: dict[str, Any] = {
         # and dedup never injects the same memory twice into one session.
         "enabled": True,
         "mode": "auto",         # auto = vector when embeddings available, else fts
-        "min_score": 0.35,      # vector mode: cosine gate, calibrated for
-                                # nv-embedqa-e5-v5; tune per project with
+        "min_score": 0.45,      # vector mode: cosine gate, calibrated for
+                                # nemotron-3.5-embed-8b; tune per project with
                                 # `memguard bench <probe> --calibrate`
         "style": "pointer",     # pointer = id + snippet (fetch via memory_query) | full
         "dedup": True,          # skip memories already injected this session
@@ -55,7 +55,7 @@ DEFAULTS: dict[str, Any] = {
             # is weak enough to be untrustworthy (score < min_score + margin) -
             # a clearly-strong top hit skips the extra API round-trip entirely.
             "enabled": True,
-            "model": "nvidia/llama-nemotron-rerank-1b-v2",
+            "model": "nvidia/nemotron-3.5-rerank-8b",
             "pool": 10,       # cosine candidates considered before reranking
             "margin": 0.15,   # "uncertain zone" width above min_score
             "timeout_s": 3,

@@ -436,12 +436,12 @@ Podgląd i walidacja: `memguard rules show` · `memguard rules check`.
 ```yaml
 embedding:
   provider: auto        # auto | nvidia | local | none  (auto = nvidia gdy jest klucz)
-  model: nvidia/nv-embedqa-e5-v5
-  dim: 1024
+  model: nvidia/nemotron-3.5-embed-8b
+  dim: 4096
 recall:
   enabled: true
   mode: auto            # auto = wektorowo gdy działa embedding, inaczej FTS; vector | fts
-  min_score: 0.35       # próg pewności (cosine); poniżej — cisza. Kalibracja: bench --calibrate
+  min_score: 0.45       # próg pewności (cosine); poniżej — cisza. Kalibracja: bench --calibrate
   style: pointer        # pointer = id + urywek (agent dociąga memory_get) | full
   dedup: true           # ten sam wpis nie wchodzi 2x do jednej sesji
   budget_tokens: 500    # górny limit doklejki per prompt
@@ -453,7 +453,7 @@ recall:
   rerank:                   # doprecyzowanie kolejności trafień przez reranker NIM,
                              # tylko gdy najlepsze trafienie po cosine jest niepewne
     enabled: true
-    model: nvidia/llama-nemotron-rerank-1b-v2
+    model: nvidia/nemotron-3.5-rerank-8b
     pool: 10                # ile kandydatów po cosine rozważyć przed rerankingiem
     margin: 0.15             # "strefa niepewności" ponad min_score
     timeout_s: 3
@@ -806,7 +806,7 @@ plus poprawki jakości pamięci:
 
 - **NOOP przy `memory_add`** (à la Mem0) — wpis ≥97% podobny do istniejącego
   nie jest zapisywany; wraca id istniejącego wpisu i komunikat „Not saved:
-  N% identical to #X". Pasmo podpowiedzi supersede: 0.90–0.97.
+  N% identical to #X". Pasmo podpowiedzi supersede: 0.80–0.97.
 - **Dyrektywa kompakcji** w bloku MemGuard CLAUDE.md — streszczenie kompakcji
   musi zachować zmienione pliki, komendy testów i cel + następny krok.
 - **Przypominajka `/clear`** — gdy transkrypt sesji przekroczy
@@ -859,8 +859,8 @@ bezobsługowa.
 
 - **Recall wektorowy z progiem pewności** — z działającym embeddingiem hook
   `UserPromptSubmit` liczy podobieństwo promptu do pamięci i wstrzykuje wyłącznie
-  trafienia ≥ `recall.min_score` (default 0.35, skalibrowany dla
-  nv-embedqa-e5-v5); poniżej progu — cisza. Bez klucza/offline — dotychczasowy
+  trafienia ≥ `recall.min_score` (default 0.45, skalibrowany dla
+  nemotron-3.5-embed-8b); poniżej progu — cisza. Bez klucza/offline — dotychczasowy
   FTS. `mode: vector` wymusza ciszę zamiast fallbacku.
 - **Wskaźniki zamiast pełnej treści** (`recall.style: pointer`) — długie wpisy
   wchodzą jako `#id [typ] urywek… -> memory_get(id)` (~15 tokenów); pełną treść

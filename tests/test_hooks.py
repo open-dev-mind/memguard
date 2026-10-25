@@ -367,9 +367,9 @@ def test_recall_redundancy_threshold_configurable(root, conn, cfg, monkeypatch):
 # --- WP7/K5: conditional reranking ------------------------------------------- #
 
 def _seed_uncertain_pair(conn, cfg, root):
-    # both hits land in the default "uncertain zone" (min_score=0.35,
+    # both hits land in the "uncertain zone" (min_score=0.35 pinned here,
     # margin=0.15 -> top1 < 0.50): cosine order is JWT(0.4) then cache(0.36)
-    _write_cfg(root, "recall:\n  mode: vector\n")
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.35\n")
     _seed(conn, cfg, "auth uses JWT tokens for sessions", "cache invalidation strategy notes")
     _set_vec(conn, 1, [0.4, (1 - 0.4 ** 2) ** 0.5])
     _set_vec(conn, 2, [0.36, (1 - 0.36 ** 2) ** 0.5])
@@ -415,7 +415,7 @@ def test_rerank_failure_falls_back_to_cosine_order(root, conn, cfg, monkeypatch)
 
 
 def test_rerank_can_be_disabled(root, conn, cfg, monkeypatch):
-    _write_cfg(root, "recall:\n  mode: vector\n  rerank:\n    enabled: false\n")
+    _write_cfg(root, "recall:\n  mode: vector\n  min_score: 0.35\n  rerank:\n    enabled: false\n")
     _seed(conn, cfg, "auth uses JWT tokens for sessions", "cache invalidation strategy notes")
     _set_vec(conn, 1, [0.4, (1 - 0.4 ** 2) ** 0.5])
     _set_vec(conn, 2, [0.36, (1 - 0.36 ** 2) ** 0.5])

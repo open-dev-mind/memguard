@@ -26,11 +26,11 @@ class SimilarPair(NamedTuple):
 
 
 def find_pairs(conn: sqlite3.Connection, *, min_score: float = 0.7,
-               max_score: float = 0.90, limit: int = 20) -> list[SimilarPair]:
+               max_score: float = 0.80, limit: int = 20) -> list[SimilarPair]:
     """All-pairs cosine over active embedded memories, sorted best-first.
 
     *max_score* defaults just under memory.py's near-dup hint threshold
-    (0.9): a pair at or above that already got a "may supersede #N" nudge
+    (0.8): a pair at or above that already got a "may supersede #N" nudge
     at write time, so re-surfacing it here would be noise. This tool exists
     for what write-time dedup structurally cannot catch — two memories
     written at different times, in different words, where one has quietly
