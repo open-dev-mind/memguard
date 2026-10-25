@@ -89,6 +89,26 @@ def _spoken(text: str) -> str:
     return _QUOTED.sub(" ", text)
 
 
+# A claim under negation reports that something did NOT happen. Real false
+# positive 2026-10-25 (#133): "Nic z niej nie trafiło do pamięci" matched
+# `do pamięci` and blocked the turn. Negation scopes over its own clause only,
+# so "Zapisałem do pamięci, ale nie zmieniłem kodu" is still a claim — a
+# reply-wide scope would make any "not" anywhere a blanket exemption.
+_NEGATION = re.compile(r"\b(?:nie|nic|żadn\w*|ani|not|no|never|nothing|none)\b|n't\b",
+                       re.IGNORECASE)
+_CLAUSE_BREAKS = ".!?;:,\n"
+
+
+def _asserts(claim: re.Pattern, text: str) -> bool:
+    """Whether *claim* matches somewhere outside a negated clause."""
+    for m in claim.finditer(text):
+        head = text[:m.start()]
+        start = max(head.rfind(c) for c in _CLAUSE_BREAKS) + 1
+        if not _NEGATION.search(head[start:] + m.group(0)):
+            return True
+    return False
+
+
 def _is_user_prompt(entry: dict) -> bool:
     """A real user turn, not a tool_result carried on a user-role message."""
     if entry.get("type") != "user":
@@ -172,7 +192,7 @@ def unbacked_claims(payload: dict, cfg: dict) -> list[str]:
     asserted = _spoken(text)
     return [
         name for name, spec in _CATEGORIES.items()
-        if spec["claim"].search(asserted)
+        if _asserts(spec["claim"], asserted)
         and not _tool_ran(tools, spec["tool_suffix"], spec["bash"])
     ]
 

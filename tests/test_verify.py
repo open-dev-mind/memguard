@@ -215,3 +215,48 @@ def test_no_transcript_path_is_quiet():
     """Kimi payloads carry no transcript_path — verify must no-op, not crash."""
     assert verify.verify_claims({}, _ON) is None
     assert verify.verify_claims({"stop_hook_active": False}, _ON) is None
+
+
+# --- negation ---------------------------------------------------------------- #
+
+def test_negated_sentence_is_not_a_claim(tmp_path):
+    """Real false positive (2026-10-25, #133): a sentence saying something did
+    NOT reach memory matched `do pamięci` and blocked the turn."""
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        "Nic z niej nie trafiło do pamięci MemGuarda: Gemini nie zapisało żadnego wpisu."))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_english_negation_is_not_a_claim(tmp_path):
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        "I haven't saved anything to memory yet, and the handoff was not updated."))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_negation_inside_the_matched_span_is_not_a_claim(tmp_path):
+    payload = _transcript(tmp_path, _user("go"),
+                          _assistant("I saved nothing to memory this turn."))
+    assert verify.verify_claims(payload, _ON) is None
+
+
+def test_negation_in_another_clause_keeps_the_claim(tmp_path):
+    """Negation only covers its own clause: a real claim next to an unrelated
+    'nie' must still be caught, or every reply with a 'not' is exempt."""
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        "Zapisałem decyzję do pamięci, ale nie zmieniłem kodu."))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
+
+
+def test_negation_in_an_earlier_sentence_keeps_the_claim(tmp_path):
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        "Nie ruszałem testów. Zapisałem to do pamięci."))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
+
+
+def test_negation_word_inside_another_word_does_not_count(tmp_path):
+    payload = _transcript(tmp_path, _user("go"), _assistant(
+        "Niezależnie od wyniku zapisałem to do pamięci."))
+    note = verify.verify_claims(payload, _ON)
+    assert note and "a memory" in note
