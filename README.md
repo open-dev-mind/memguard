@@ -672,10 +672,36 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 
 ## Historia wersji
 
-> Dla wersji 0.9.0–0.10.0 nie ma tu wpisów — ich zmiany są w historii commitów.
+### 0.11.0 — 2026-11-11
+Wiedza negatywna, która dociera przed błędem; pomiar tego, co pamięć i reguły
+faktycznie robią; higiena zapisu; pamięć zespołowa przez git.
 
-### Niewydane — 2026-11-11
-Pamięć, która działa przed błędem; higiena zapisu; pamięć zespołowa przez git.
+Od 0.10.0 (lipiec–październik):
+
+- **Wiedza negatywna**: typ `failure` z obowiązkowym `intent` (cel sformułowany
+  twierdząco, osobna, wyżej ważona kolumna FTS), kotwice podnoszone po edycji
+  pasującego pliku (`<memguard-anchor>`, z instrukcją korekty przez
+  `supersedes`), chunkowanie embeddingów długich wpisów (`memory_chunks`).
+- **`memguard annotate`**: poprawianie kotwicy, intencji i typu istniejącego
+  wpisu; UTF-8 na stdio wymuszone dla każdej komendy.
+- **Pomiar tezy produktu**: `memguard rules redteam` (korpus prób obejścia
+  reguł + bramka bypass-rate dla CI), heartbeat hooków i wykrywanie dryfu
+  hooków gita w `doctor`, ślad dowodowy `action_log` (każde strzeżone
+  wywołanie narzędzia, nie tylko zablokowane).
+- **ROI per kanał**: wstrzyknięcia rozbite na `recall` / `anchor` / `session`,
+  indeks startowy niesie id wpisów, echa bloków nie są liczone jako dostawy;
+  sekcja „Stale but active" w `report` (osierocone kotwice, które wciąż są czytane).
+- **`memguard contrast`**: test kontrastowy — czy przywołany wpis zmienił
+  odpowiedź (tani model + sędzia z innej rodziny).
+- **Weryfikacja deklaracji**: logowanie trafień, dopasowanie do tego, co
+  odpowiedź twierdzi (nie cytuje), pomijanie deklaracji pod przeczeniem.
+- **Pasywna ekstrakcja domyślnie wyłączona** (`capture.enabled: false`) — na
+  własnej kolejce projektu 100% kandydatów było odrzucanych.
+- **Embeddingi**: przejście na żywe modele NVIDIA
+  (`nemotron-3.5-embed-8b`, `nemotron-3.5-rerank-8b`) po wycofaniu poprzednich,
+  progi skalibrowane od nowa; odświeżony panel `consult`.
+
+Z 2026-11-11:
 
 - **Bramka déjà-vu**: wpis `failure` zakotwiczony do pliku wstrzymuje pierwszą
   w sesji edycję tego pliku i podaje swoją treść; ponowiona edycja przechodzi
@@ -696,6 +722,57 @@ Pamięć, która działa przed błędem; higiena zapisu; pamięć zespołowa prz
   serwer uzupełnia do 3 wpisów bez wektora.
 - **Migracja matcherów hooków**: `init` i `doctor --fix` przestawiają matcher
   pozostawiony przez starszą wersję; `doctor` ma osobną kontrolę „hook matchers".
+
+### 0.10.0 — 2026-07-23
+Druga runda ekonomii tokenów i uczciwość gwarancji per klient.
+
+- **Triaż promptów**: recall jest pomijany w całości dla promptów-potwierdzeń
+  („ok, dzięki, kontynuuj"; `recall.skip_confirmations`).
+- **Pakowanie budżetu recallu**: kandydaci wybierani wg trafności na token,
+  niemal identyczne trafienia odpadają (`recall.redundancy_threshold`).
+- **Delta na starcie sesji**: po pierwszej sesji danego klienta wstrzykiwane są
+  tylko nowe wpisy i zmieniony handoff (`session_start.delta`).
+- **Warunkowy reranking** przed wstrzyknięciem, gdy najlepsze trafienie jest
+  niepewne (`recall.rerank`), oraz **cache embeddingów** pasaży po hashu treści.
+- **Macierz zdolności** w `doctor` i `init`: który klient dostaje egzekwowanie
+  reguł i automatyczny recall, a który tylko narzędzia MCP.
+- **`memguard gc --zero-roi`**: archiwizacja wpisów wstrzykiwanych wielokrotnie
+  i nigdy nieużytych; **`memguard similar`**: diagnostyka par podobnych wpisów
+  (tylko do odczytu).
+- **Ostrzeżenie przy wpisie dłuższym niż limit embeddingu.**
+- Poprawki: `BEGIN IMMEDIATE` wokół sprawdzenia duplikatu i zapisu w
+  `add_memory` (wyścig dwóch równoległych zapisów), UTF-8 na stdio dla
+  `memguard review`, delta startowa myliła wiersz watermarku worklogu z
+  „klient już widziany".
+- Bloki instrukcji w `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` / `.clinerules`
+  przepisane po konsultacji panelowej.
+
+### 0.9.0 — 2026-07-19
+Koniec cichej amnezji w worktree gita.
+
+- **Problem**: linked worktree ma commitowany `.memguard/` (config, reguły),
+  ale nie ma ignorowanej bazy — sesja startowana w worktree dostawała po cichu
+  pustą pamięć, a `git worktree remove` kasował wszystko, co tam zapisano.
+- **`find_root` rozpoznaje worktree** i kieruje do głównego checkoutu (czysty
+  Python, bez podprocesu gita — hooki dziedziczą `GIT_DIR`); `MEMGUARD_ROOT`
+  przechodzi przez to samo przekierowanie; marker `.memguard/standalone`
+  wyłącza je świadomie. Uszkodzony układ daje czytelny błąd zamiast lokalnej bazy.
+- **Straż w `connect`**: odmowa utworzenia bazy wewnątrz worktree; świeży klon
+  (`.git` jest katalogiem) działa jak dotąd. `memguard init` odmawia w worktree
+  ze wskazówką.
+- **`doctor`**: kontrola worktree i wykrywanie osieroconej bazy sprzed poprawki;
+  `doctor --fix` scala ją do głównej (dedup po treści, oryginał zostaje jako `.bak`).
+- **`consult`**: pusta odpowiedź przy `finish_reason=length` jest raportowana
+  jako wyczerpany budżet rozumowania; `consult.max_tokens` 4000 → 16000.
+- `PRAGMA synchronous=NORMAL` pod WAL dla równoległych agentów w worktree.
+
+### 0.8.1 — 2026-07-19
+- **Dedup kolejki pasywnej ekstrakcji embeddingami**: kandydat o cosine ≥ 0,80
+  do aktywnego wpisu odpada (word-Jaccard nie widzi parafraz); bez dostawcy
+  embeddingów zostaje sam Jaccard.
+- **Wejście embeddingu obcinane do 1000 znaków**: model odrzucał dłuższe, przez
+  co jeden długi wpis przerywał cały `reembed`, a długie wpisy nie dostawały
+  wektora wcale.
 
 ### 0.8.0 — 2026-07-19
 Kierunek „rules first" z konsultacji strategicznej: egzekwowanie uniwersalne,
