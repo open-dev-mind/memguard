@@ -197,6 +197,26 @@ def test_kimi_hooks_warn_when_detected_unregistered_and_fix_appends(root, tmp_pa
     assert 'theme = "dark"' in cfg.read_text(encoding="utf-8")
 
 
+def test_kimi_stale_hook_matcher_warns_and_fix_repairs(root, tmp_path):
+    r, home = _wired(root)
+    cfg = home / ".kimi-code" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    bootstrap._merge_kimi_hooks(home, lambda *_: None)
+    cfg.write_text(
+        cfg.read_text(encoding="utf-8").replace(
+            bootstrap.HOOK_DEFS["PostToolUse"]["matcher"],
+            "Edit|Write|MultiEdit|NotebookEdit",
+        ),
+        encoding="utf-8",
+    )
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    c = next(c for c in checks if c.name == "hook matchers")
+    assert c.status == doctor.WARN and "kimi:PostToolUse" in c.detail and c.fixable
+    doctor.apply_fixes(r, home, lambda *_: None)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False),
+                   "hook matchers") == doctor.OK
+
+
 # --- CLI surface ----------------------------------------------------------- #
 
 def test_user_store_skip_when_absent(root):

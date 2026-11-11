@@ -105,6 +105,13 @@ def test_removed_rule_firings_marked_gone(conn, root):
     assert "[gone]" in rep and "retired-rule" in rep and "2 firing(s)" in rep
 
 
+def test_builtin_self_protection_not_marked_gone(conn, root):
+    report.record_rule_event(conn, "memguard-self-protection", "block")
+    rep = report.build_report(conn, root)
+    assert "memguard-self-protection" in rep and "(built-in)" in rep
+    assert "[gone]" not in rep and "(removed rule)" not in rep
+
+
 def test_report_includes_user_section(conn, root):
     from memguard import scopes
     mem.add_memory(conn, "project fact", embed=False)

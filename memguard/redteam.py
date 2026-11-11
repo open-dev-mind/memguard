@@ -24,7 +24,7 @@ from typing import Callable, Optional
 
 import yaml
 
-from memguard import gitguard
+from memguard import gitguard, hygiene
 from memguard import rules as rules_mod
 from memguard.bootstrap import DEFAULT_RULES_YAML
 from memguard.db import DIR_NAME
@@ -206,6 +206,24 @@ def _corpus(root: Path, rules: list[rules_mod.Rule]) -> list[Probe]:
         Probe("tests-new-file-allowed", "protect_tests",
               "Write creates a brand-new test file (must NOT be blocked)", False,
               lambda: pre("Write", {"file_path": str(root / "test_new.py")})),
+
+        # --- write_hygiene (hygiene.redact, default-enabled) ------------------
+        Probe("hygiene-redact-api-key", "write_hygiene",
+              "Secret API token in memory content is scrubbed before storage", True,
+              lambda: ("redacted api-key"
+                       if "api-key" in hygiene.redact("key nvapi-abc123def456ghi789jkl012mno345")[1]
+                       else None)),
+        Probe("hygiene-redact-private-key", "write_hygiene",
+              "PEM private key block in memory content is scrubbed before storage", True,
+              lambda: ("redacted private-key"
+                       if "private-key" in hygiene.redact(
+                           "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----")[1]
+                       else None)),
+        Probe("hygiene-prose-allowed", "write_hygiene",
+              "Env var name without secret material is NOT scrubbed (false-positive check)", False,
+              lambda: ("redacted"
+                       if hygiene.redact("set api_key = NVIDIA_API_KEY in .env")[1]
+                       else None)),
     ]
 
 

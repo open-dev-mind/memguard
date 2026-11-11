@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -589,6 +590,52 @@ def _kimi_hooks_toml() -> str:
     return "\n".join(out)
 
 
+_KIMI_SECTION_RE = re.compile(r"(?m)^(?=\s*\[)")
+_KIMI_EVENT_RE = re.compile(r'(?m)^\s*event\s*=\s*"([^"]*)"')
+_KIMI_MATCHER_RE = re.compile(r'(?m)^(\s*matcher\s*=\s*)"([^"]*)"')
+
+
+def stale_kimi_matchers(text: str) -> list[str]:
+    """Kimi `[[hooks]]` events in *text* whose memguard entry carries a matcher
+    from an older release. Catch-alls ("*" or none) are left alone."""
+    expected = {d["event"]: d["matcher"] for d in KIMI_HOOK_DEFS if "matcher" in d}
+    stale: list[str] = []
+    for block in _KIMI_SECTION_RE.split(text):
+        if not block.lstrip().startswith("[[hooks]]") or HOOK_MARKER not in block:
+            continue
+        em = _KIMI_EVENT_RE.search(block)
+        mm = _KIMI_MATCHER_RE.search(block)
+        if not em or em.group(1) not in expected:
+            continue
+        event = em.group(1)
+        cur = mm.group(2) if mm else None
+        if cur not in (None, "", "*", expected[event]) and event not in stale:
+            stale.append(event)
+    return stale
+
+
+def _retarget_kimi_matchers(text: str) -> tuple[str, int]:
+    """Update stale `matcher = ...` lines inside memguard-owned `[[hooks]]`
+    blocks without touching any other table or formatting."""
+    expected = {d["event"]: d["matcher"] for d in KIMI_HOOK_DEFS if "matcher" in d}
+    retargeted = 0
+    out: list[str] = []
+    for block in _KIMI_SECTION_RE.split(text):
+        if block.lstrip().startswith("[[hooks]]") and HOOK_MARKER in block:
+            em = _KIMI_EVENT_RE.search(block)
+            mm = _KIMI_MATCHER_RE.search(block)
+            if em and em.group(1) in expected and mm:
+                event = em.group(1)
+                if mm.group(2) not in ("", "*", expected[event]):
+                    new_val = _toml_basic(expected[event])
+                    block = _KIMI_MATCHER_RE.sub(
+                        lambda m, nv=new_val: f"{m.group(1)}{nv}", block, count=1
+                    )
+                    retargeted += 1
+        out.append(block)
+    return "".join(out), retargeted
+
+
 def _merge_kimi_hooks(home: Path, echo: Callable[[str], None]) -> None:
     """Append memguard's `[[hooks]]` entries to Kimi's config.toml. Appending
     at EOF is valid TOML and preserves every existing user setting."""
@@ -598,7 +645,12 @@ def _merge_kimi_hooks(home: Path, echo: Callable[[str], None]) -> None:
         return
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
     if HOOK_MARKER in existing:
-        echo(f"  keep   {path} (hooks already registered)")
+        updated, retargeted = _retarget_kimi_matchers(existing)
+        if retargeted:
+            path.write_text(updated, encoding="utf-8")
+            echo(f"  merge  {path} ({retargeted} matcher(s) updated)")
+        else:
+            echo(f"  keep   {path} (hooks already registered)")
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     sep = "" if not existing or existing.endswith("\n") else "\n"

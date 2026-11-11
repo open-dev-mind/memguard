@@ -776,6 +776,13 @@ def test_evidence_can_be_switched_off(root, conn):
     assert _actions(conn) == []
 
 
+def test_empty_tool_name_probe_is_not_logged(root, conn):
+    """Doctor's latency probe sends `{}` to pre-tool-use; logging it polluted
+    action_log with `?:75` fake tool calls."""
+    handle_hook("pre-tool-use", {"cwd": str(root)})
+    assert _actions(conn) == []
+
+
 def test_broken_trail_never_turns_block_into_allow(root, monkeypatch):
     rules.rules_path(root).write_text(
         "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",
@@ -947,6 +954,31 @@ def test_failure_gate_is_one_shot_however_many_dead_ends_the_file_has(root, conn
     code, _out, err = handle_hook("pre-tool-use", _edit(root, "g5"))
     assert code == 2 and all(str(i) in err for i in ids)
     assert handle_hook("pre-tool-use", _edit(root, "g5")) == (0, "", "")
+
+
+def test_failure_gate_grep_anchor_only_blocks_matching_edit(root, conn, cfg):
+    """A grep: failure anchor only hard-blocks in PreToolUse when the edit's own
+    text touches the pattern; an unrelated edit in the same file goes through
+    and gets the soft PostToolUse pointer instead."""
+    mid = _failure(conn, cfg, "bm25 weight does not beat term frequency",
+                   "grep:bm25\\(memories_fts")
+    (root / "a.py").write_text("def other():\n    return 1\n# bm25(memories_fts)\n",
+                               encoding="utf-8")
+    unrelated = {"tool_name": "Edit", "cwd": str(root), "session_id": "g-grep",
+                 "tool_input": {"file_path": str(root / "a.py"),
+                                "old_string": "return 1", "new_string": "return 2"}}
+    assert handle_hook("pre-tool-use", unrelated) == (0, "", "")
+    # soft post-edit channel still surfaces the pointer once
+    p_code, _out, p_err = handle_hook("post-tool-use", unrelated)
+    assert p_code == 2 and f"#{mid}" in p_err and "<memguard-anchor>" in p_err
+
+    # in a fresh session, an edit that actually touches the pattern is gated
+    matching = {"tool_name": "Edit", "cwd": str(root), "session_id": "g-grep-2",
+                "tool_input": {"file_path": str(root / "a.py"),
+                               "old_string": "bm25(memories_fts, 1.0)",
+                               "new_string": "bm25(memories_fts, 5.0)"}}
+    g_code, _out, g_err = handle_hook("pre-tool-use", matching)
+    assert g_code == 2 and f"#{mid}" in g_err and "<memguard-gate>" in g_err
 
 
 def test_failure_gate_block_is_attributed_to_its_own_roi_channel():

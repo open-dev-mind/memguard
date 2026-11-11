@@ -379,6 +379,24 @@ def test_kimi_hooks_preserve_existing_config_and_stay_idempotent(tmp_path):
     assert cfg.read_text(encoding="utf-8") == text  # second run changes nothing
 
 
+def test_kimi_hooks_stale_matcher_updated_in_place(tmp_path):
+    home = tmp_path / "home"
+    cfg = home / ".kimi-code" / "config.toml"
+    cfg.parent.mkdir(parents=True)
+    _init(tmp_path)
+    old = cfg.read_text(encoding="utf-8").replace(
+        bootstrap.HOOK_DEFS["PostToolUse"]["matcher"],
+        "Edit|Write|MultiEdit|NotebookEdit",
+    ) + '\n[providers.moonshot]\napi_key = "keep-me"\n'
+    cfg.write_text(old, encoding="utf-8")
+    assert bootstrap.stale_kimi_matchers(old) == ["PostToolUse"]
+    _init(tmp_path)
+    updated = cfg.read_text(encoding="utf-8")
+    assert bootstrap.stale_kimi_matchers(updated) == []
+    assert bootstrap.HOOK_DEFS["PostToolUse"]["matcher"] in updated
+    assert '[providers.moonshot]\napi_key = "keep-me"' in updated
+
+
 def test_kimi_hooks_skipped_when_not_detected(tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap.shutil, "which", lambda _x: None)
     msgs = _init(tmp_path)

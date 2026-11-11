@@ -180,6 +180,9 @@ def _protect_tests_reason(rule: Rule, tool: str, tin: dict, fp: str, cwd: str) -
     return None
 
 
+SELF_PROTECT_RULE_ID = "memguard-self-protection"
+
+
 def _self_protection_reason(fp: str, root: Path) -> Optional[str]:
     """Built-in guard (code, not YAML — a YAML rule can't protect itself):
     rules.yaml/config.yaml are human-controlled; the agent may not edit them,
@@ -192,7 +195,7 @@ def _self_protection_reason(fp: str, root: Path) -> Optional[str]:
         return None
     for name in (RULES_NAME, CONFIG_NAME):
         if target == os.path.join(base, name):
-            return (f"rule 'memguard-self-protection': {DIR_NAME}/{name} is human-controlled "
+            return (f"rule '{SELF_PROTECT_RULE_ID}': {DIR_NAME}/{name} is human-controlled "
                     f"- ask the user to change it (or set rules.allow_self_edit: true "
                     f"in {DIR_NAME}/{CONFIG_NAME})")
     return None

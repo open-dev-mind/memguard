@@ -511,6 +511,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {decl}")
     _migrate_fts(conn)
     _migrate_recall_roi(conn)
+    # Doctor's latency probe (`input=b"{}"`) used to log `tool = '?'` on every run.
+    conn.execute("DELETE FROM action_log WHERE tool = '?'")
 
 
 def _guard_create(p: Path) -> None:

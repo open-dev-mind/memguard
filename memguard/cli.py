@@ -530,23 +530,41 @@ def similar(min_score, max_score, limit) -> None:
 @click.option("--all", "do_all", is_flag=True,
               help="Re-embed every memory, not just the ones missing vectors "
                    "(use after switching embedding models).")
-def reembed(do_all) -> None:
+@click.option("--scope", type=click.Choice(["project", "user", "both"]), default="project",
+              show_default=True, help="Which store(s) to re-embed.")
+def reembed(do_all, scope) -> None:
     """Embed what has no vector: memories stored keyless, and the overflow
     passages of long ones written before those were embedded at all."""
     from memguard.embed import EmbedError, resolve_provider  # noqa: PLC0415
 
-    root = _project_root()
+    root = _project_root() if scope in ("project", "both") else None
     cfg = load_config()
     if resolve_provider(cfg) == "none":
         raise click.ClickException(
             "no embedding provider (set NVIDIA_API_KEY or embedding.provider)")
-    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    suffix = "" if do_all else " memorie(s) missing a vector"
     try:
-        updated, total = mem.reembed(conn, cfg=cfg, only_missing=not do_all)
+        if scope in ("project", "both") and root is not None:
+            conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+            try:
+                updated, total = mem.reembed(conn, cfg=cfg, only_missing=not do_all)
+            finally:
+                conn.close()
+            label = "project: " if scope == "both" else ""
+            click.echo(f"{label}embedded {updated}/{total}{suffix}")
+        if scope in ("user", "both"):
+            upath = db.user_db_path()
+            if not upath.exists() and scope == "both":
+                return
+            uconn = db.connect(upath)
+            try:
+                u_upd, u_tot = mem.reembed(uconn, cfg=cfg, only_missing=not do_all)
+            finally:
+                uconn.close()
+            label = "user: " if scope == "both" else ""
+            click.echo(f"{label}embedded {u_upd}/{u_tot}{suffix}")
     except EmbedError as exc:
         raise click.ClickException(f"embedding failed: {exc}") from exc
-    click.echo(f"embedded {updated}/{total}"
-               + ("" if do_all else " memorie(s) missing a vector"))
 
 
 @cli.command()

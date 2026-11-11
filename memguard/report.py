@@ -176,13 +176,20 @@ def _rules_section(conn, root: Optional[Path]) -> list[str]:
     if not loaded and not total_by_rule:
         return ["Rules: none configured"]
     lines = ["Rules:"]
+    self_id = rules_mod.SELF_PROTECT_RULE_ID
+    if loaded or self_id in total_by_rule:
+        self_on = not bool((load_config(root).get("rules") or {}).get("allow_self_edit", False))
+        self_state = "on " if self_on else "off"
+        self_n = total_by_rule.get(self_id, 0)
+        self_fired = f"{self_n} firing(s)" if self_n else "never fired"
+        lines.append(f"  [{self_state}] {self_id:<22} {'(built-in)':<20} {self_fired}")
     for r in loaded:
         state = "on " if r.enabled else "off"
         n = total_by_rule.get(r.id, 0)
         fired = f"{n} firing(s)" if n else "never fired"
         lines.append(f"  [{state}] {r.id:<22} {r.type:<20} {fired}")
-    orphan = {rid: n for rid, n in total_by_rule.items()
-              if rid not in {r.id for r in loaded}}
+    known = {r.id for r in loaded} | {self_id}
+    orphan = {rid: n for rid, n in total_by_rule.items() if rid not in known}
     for rid, n in sorted(orphan.items(), key=lambda kv: -kv[1]):
         lines.append(f"  [gone] {rid:<22} {'(removed rule)':<20} {n} firing(s)")
     return lines
@@ -230,8 +237,8 @@ def build_report(conn: sqlite3.Connection, root: Optional[Path],
     """Project report; when *user_conn* is given, the ~/.memguard store is
     summarised too (memory + recall; rules stay project-only)."""
     sections = [_memory_section(conn), _recall_section(conn), _roi_section(conn),
-                _contrast_section(conn), _stale_active_section(conn, root), _rules_section(conn, root),
-                _claims_section(conn, root), _actions_section(conn)]
+                _contrast_section(conn), _stale_active_section(conn, root),
+                _rules_section(conn, root), _claims_section(conn, root), _actions_section(conn)]
     if user_conn is not None:
         sections.append(_memory_section(user_conn, "User memory"))
         sections.append(_recall_section(user_conn, "User recall"))

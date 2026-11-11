@@ -423,3 +423,17 @@ def test_annotate_warns_about_an_anchor_matching_nothing(root, conn):
 def test_annotate_needs_something_to_change(root, conn):
     res = CliRunner().invoke(cli, ["annotate", "1"])
     assert res.exit_code != 0 and "nothing to change" in res.output
+
+
+def test_reembed_user_scope_works_without_project(tmp_path, monkeypatch):
+    from memguard import embed
+    from memguard import memory as mem_mod
+
+    monkeypatch.delenv("MEMGUARD_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    _invoke(["add", "a personal preference", "--scope=user", "--no-embed"])
+    monkeypatch.setattr(embed, "resolve_provider", lambda _cfg: "nvidia")
+    monkeypatch.setattr(mem_mod, "reembed", lambda _conn, **_kw: (1, 1))
+    res = _invoke(["reembed", "--scope=user"])
+    assert res.exit_code == 0 and "embedded 1/1" in res.output
+    assert not (tmp_path / ".memguard").exists()

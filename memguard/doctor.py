@@ -175,11 +175,20 @@ def _check_hooks(root: Path) -> Check:
     return Check("claude hooks", OK, f"all {len(bootstrap.HOOK_DEFS)} events registered")
 
 
-def _check_hook_matchers(root: Path) -> Check:
+def _check_hook_matchers(root: Path, home: Optional[Path] = None) -> Check:
     """Its own check, not a status of `claude hooks`: the hooks do run, they
     just are not shown every tool the current release wants them to see."""
     data = bootstrap._load_json(root / ".claude" / "settings.json")
-    stale = bootstrap.stale_claude_matchers(data)
+    stale = list(bootstrap.stale_claude_matchers(data))
+    if home is not None:
+        kpath = bootstrap._kimi_config_path(home)
+        if kpath is not None and kpath.exists():
+            try:
+                ktext = kpath.read_text(encoding="utf-8")
+            except OSError:
+                ktext = ""
+            for ev in bootstrap.stale_kimi_matchers(ktext):
+                stale.append(f"kimi:{ev}")
     if stale:
         return Check("hook matchers", WARN,
                      f"matcher from an older release on: {', '.join(stale)} - "
@@ -565,7 +574,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_global_mcp("antigravity mcp", bootstrap._antigravity_mcp_paths(home)))
     checks.append(_check_kimi_hooks(home))
     checks.append(_check_hooks(root))
-    checks.append(_check_hook_matchers(root))
+    checks.append(_check_hook_matchers(root, home))
     checks.append(_check_hook_python(root, probe=probe))
     checks.append(_check_hook_latency(root, probe=probe))
     checks.append(_check_git_hooks(root))

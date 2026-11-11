@@ -88,6 +88,9 @@ def _record_action(root: Optional[Path], payload: dict, decision: str,
     the verdict is already made when this runs, and a failed log must never
     change it. This is the one write on the pre-tool-use path — see the
     action_log comment in db.py for why it is worth its latency."""
+    tool = payload.get("tool_name") or ""
+    if not tool:
+        return  # synthetic probe (e.g. doctor._check_hook_latency `{}`)
     evidence = cfg.get("evidence") or {}
     if not evidence.get("enabled", True):
         return
@@ -96,7 +99,7 @@ def _record_action(root: Optional[Path], payload: dict, decision: str,
         target = report.action_target(payload.get("tool_input") or {}, limit)
         conn = _connect(root)
         try:
-            report.record_action(conn, payload.get("tool_name") or "?", decision,
+            report.record_action(conn, tool, decision,
                                  rule_id=rules.rule_id_of(reason) if reason else None,
                                  target=target)
         finally:
@@ -597,6 +600,36 @@ def _anchor_render(conn, cfg: dict, session_id: str, header: str, hits: list,
     return "\n".join(lines)
 
 
+def _edit_text(payload: dict) -> str:
+    """Text the edit touches (old + new); empty when the payload only names a path."""
+    tin = payload.get("tool_input") or {}
+    parts: list[str] = []
+    for k in ("old_string", "new_string", "old_text", "new_text", "content", "new_source"):
+        v = tin.get(k)
+        if isinstance(v, str) and v:
+            parts.append(v)
+    for ed in tin.get("edits") or []:
+        if isinstance(ed, dict):
+            for k in ("old_string", "new_string", "old_text", "new_text"):
+                v = ed.get(k)
+                if isinstance(v, str) and v:
+                    parts.append(v)
+    return "\n".join(parts)
+
+
+def _gate_matches(anchor: str, edit_text: str) -> bool:
+    """For a `grep:` anchor, the pre-edit gate only holds back an edit whose own
+    text matches the pattern — a file-level match is enough for the post-edit
+    pointer in `anchor_block`, not for a hard refusal of an unrelated function."""
+    anchor = (anchor or "").strip()
+    if not anchor.startswith("grep:") or not edit_text:
+        return True
+    try:
+        return re.search(anchor[len("grep:"):], edit_text) is not None
+    except re.error:
+        return False
+
+
 def failure_gate(root: Optional[Path], payload: dict) -> str:
     """Deja-vu gate (PreToolUse): a dead end anchored to this file is delivered
     BEFORE the edit, by refusing the first attempt.
@@ -622,7 +655,9 @@ def failure_gate(root: Optional[Path], payload: dict) -> str:
         return ""
     try:
         rel, hits = _anchor_hits(conn, root, payload, fp, session_id)
-        hits = [r for r in hits if r["type"] == "failure"]
+        edit_text = _edit_text(payload)
+        hits = [r for r in hits
+                if r["type"] == "failure" and _gate_matches(r["anchor"], edit_text)]
         if not hits:
             return ""
         header = (f"<memguard-gate>Edit to {rel} held back once: a dead end is "
