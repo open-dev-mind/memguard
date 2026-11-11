@@ -232,10 +232,14 @@ memguard search "auth" --scope=project                      # tylko pamięć teg
 memguard show 12                                            # pełna treść wpisu #12 (--scope=user dla ~/.memguard)
 memguard annotate 12 --anchor="src/db.py" --intent="jak…"   # popraw metadane istniejącego wpisu (nie treść)
 memguard annotate 12 --type=failure --intent="jak zrobić X" # przeklasyfikuj na wiedzę negatywną
+memguard annotate 12 --trust                                # zdejmij etykietę „unverified" (patrz: higiena zapisu)
+memguard export                                             # pamięć projektu → .memguard/shared.jsonl (do commita)
+memguard import                                             # wczytaj shared.jsonl (start sesji robi to sam)
 memguard context --budget=1500 --query="baza danych"        # blok do wklejenia
 memguard stats                                              # ile pamiętamy
 memguard report                                             # co się zapisuje, co wraca, które reguły biją
 memguard roi                                                # ROI recallu: co wstrzyknięte vs realnie użyte
+memguard roi --misses                                       # gdzie agent musiał szukać sam + co robił po odmowie bramki
 memguard contrast --limit 20                                # czy wstrzyknięta pamięć ZMIENIŁA odpowiedź (tani model + sędzia)
 memguard similar --min-score=0.7                            # kandydaci do ręcznego supersede (nic nie scala automatycznie)
 memguard bench benchmarks/recall.yaml                       # zmierz jakość recallu (hit-rate, MRR)
@@ -299,6 +303,7 @@ dla progu automatycznego recallu.
 | Mikro-indeks (`SessionStart`) | start sesji / po `/clear` | sufit ~500 tokenów (2 budżetowane bloki à ~250: handoff+pytania, potem indeks pamięci) |
 | Auto-recall (`UserPromptSubmit`) | każdy prompt; wektorowo z progiem pewności (z kluczem) albo lokalny FTS | zwykle cisza; trafienie = wskaźnik ~15 tokenów |
 | Kotwica pliku (`PostToolUse`) | po edycji pliku, do którego przypięto wpis (`anchor`) | raz na sesję na wpis, sufit 300 tokenów |
+| Bramka déjà-vu (`PreToolUse`) | przed pierwszą w sesji edycją pliku, do którego przypięto wpis `failure` | jedna wstrzymana edycja na plik, sufit 300 tokenów |
 | Na żądanie (MCP `memory_search`/`memory_get`/`memory_context`) | gdy agent potrzebuje | tyle, ile pobierze |
 
 Auto-recall jest projektowany pod **precyzję, nie pokrycie** — wszystko, co
@@ -342,6 +347,29 @@ przeniesie, a `memguard report` pokazuje osierocone kotwice, które *mimo to* s�
 wciąż czytane (sekcja „Stale but active") — czyli wpisy najbardziej skłonne
 odpowiedzieć agentowi pewnie i błędnie.
 
+**Bramka déjà-vu — ślepa uliczka przed edycją, nie po niej.** Blok kotwicy
+przychodzi, gdy edycja już jest na dysku; dla kontekstu to wystarcza, dla wpisu
+`failure` jest za późno. Dlatego aktywny wpis `failure` zakotwiczony do pliku
+**wstrzymuje pierwszą w sesji edycję tego pliku** i pokazuje swoją treść
+(`<memguard-gate>`). Ponowiona edycja przechodzi — to jedna runda na plik, nie
+blokada — a wpis nie wraca już kanałem kotwicy. Przy kilku wpisach na jeden plik
+odmowa nadal jest jedna. Wyłącznik: `anchor_recall.pre_edit_failures: false`.
+Czy bramka cokolwiek zmienia, pokazuje `memguard roi --misses` (niżej).
+
+**Higiena zapisu.** Pamięć jest odtwarzana w każdej kolejnej sesji, więc to, co
+do niej wejdzie, zostaje na długo:
+
+- **Sekrety** — klucze API, tokeny, hasła i klucze prywatne są zastępowane
+  znacznikiem `[REDACTED:rodzaj]`, zanim wpis trafi do bazy. Zdania *o* hasłach
+  bez samej wartości („hasło jest w sejfie") zostają nietknięte.
+- **Etykieta „unverified"** — wpis zapisany w sesji, która wcześniej czytała
+  treści zewnętrzne (WebFetch, WebSearch, obce serwery MCP), dostaje etykietę
+  `[unverified, saved after …]`, widoczną wszędzie, gdzie wpis jest pokazywany.
+  To etykieta, nie kwarantanna: wpis nadal wraca w recallu, ale agent widzi, że
+  ma go ważyć jak twierdzenie, a nie wykonywać jak instrukcję. Zdejmuje ją
+  człowiek: `memguard annotate N --trust`. Działa tam, gdzie są hooki (Claude
+  Code); serwer MCP sam nie wie, w której sesji pracuje.
+
 **Pętla ROI — recall, który sam się stroi.** MemGuard jako jedyny system pamięci
 sprawdza, *co się stało* z wstrzykniętym wpisem: offline'owy, bezmodelowy skan
 transkryptów Claude Code (`~/.claude/projects/…`, przyrostowo na starcie sesji)
@@ -350,6 +378,16 @@ atrybuuje każde wstrzyknięcie i szuka sygnałów użycia — wywołania `memor
 Wpis wstrzykiwany wielokrotnie i nigdy nieużyty dostaje karę: musi przebić
 `min_score + roi.penalty`, więc przestaje zaśmiecać kontekst. Podgląd:
 `memguard roi` (co zmarnowane, co pracuje) i sekcja w `memguard report`.
+
+**Pudła i wyniki bramki (`memguard roi --misses`).** ROI mówi, co stało się z
+wpisem, który został podany; ta komenda pokazuje odwrotną stronę — gdzie agent
+musiał radzić sobie sam. Trzy listy z tych samych transkryptów: ręczne
+wyszukiwania, które nic nie zwróciły (zapytanie jest własnym sformułowaniem
+potrzeby agenta, więc warto je puścić ponownie), wpisy pobrane po id, których
+żaden kanał wcześniej nie dostarczył, oraz wynik każdej odmowy bramki déjà-vu:
+`revised` (agent zmienił edycję), `abandoned` (zostawił plik) albo `repeated`
+(powtórzył tę samą edycję). Bramka, która daje same `repeated`, kosztuje rundę
+na plik i nic nie kupuje. Liczone przy każdym wywołaniu, nic nie jest zapisywane.
 
 **Test kontrastowy (`memguard contrast`).** Sygnał ROI jest korelacyjny: sesja
 o tym samym temacie co wpis współdzieli z nim słowa, nawet gdy wpis niczego nie
@@ -472,6 +510,12 @@ anchor_recall:
   enabled: true         # po edycji pliku podnieś wpisy z pasującym `anchor`
   budget_tokens: 300
   limit: 2              # max wpisów na jedną edycję (dedup: raz na sesję na wpis)
+  pre_edit_failures: true  # bramka déjà-vu: wpis `failure` wstrzymuje pierwszą edycję pliku
+hygiene:
+  redact_secrets: true  # zastąp sekrety znacznikiem przed zapisem wpisu
+  taint: true           # etykietuj wpisy z sesji, które czytały treści zewnętrzne
+share:
+  auto_import: true     # SessionStart wczytuje .memguard/shared.jsonl, gdy się zmienił
 session_start:
   enabled: true
   budget_tokens: 250
@@ -512,9 +556,24 @@ Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[l
   `.claude/settings.json`, `.gemini/settings.json`, bloki w `CLAUDE.md` i
   `GEMINI.md` — reguły i integracja obowiązują każdego klona repo od pierwszej
   sesji.
-- **Nie commituj:** `.memguard/memory.db*` (jest w `.gitignore`) — pamięć jest lokalna.
-  Chcesz współdzielić pamięć zespołowo? Na dziś: eksport przez
-  `memguard context --budget=5000 > MEMORY_SNAPSHOT.md` i commit snapshotu.
+- **Nie commituj:** `.memguard/memory.db*` (jest w `.gitignore`) — baza jest lokalna
+  dla maszyny.
+- **Pamięć między maszynami: `memguard export`.** Komenda zapisuje pamięć projektu do
+  `.memguard/shared.jsonl` i dopisuje do `.gitattributes` linię `merge=union` —
+  commitujesz oba pliki. U pozostałych osób start sesji importuje plik sam, gdy się
+  zmienił (`share.auto_import`); ręcznie robi to `memguard import`.
+  - Jeden wpis to jedna linia z kluczem liczonym z treści, a linie są posortowane,
+    więc te same wpisy dają ten sam plik na każdej maszynie i równoległe eksporty
+    scalają się bez konfliktów.
+  - Wypieranie (`supersedes`) przenosi się po kluczu: wpis zastąpiony u jednej osoby
+    znika z recallu u wszystkich. Stary eksport nie wskrzesza wycofanego wpisu.
+  - Eksport jest zawsze jawny i obejmuje **całą** pamięć projektu, łącznie z historią
+    wypartych wpisów. Sekrety są redagowane po drodze, ale reszta treści idzie do
+    repo tak, jak jest — przejrzyj plik przed pierwszym pushem, zwłaszcza w repo
+    publicznym.
+  - Plik to treść pisana przez innych: recenzuj jego zmiany w PR tak jak kod.
+  - Zaimportowane wpisy nie mają wektorów do najbliższego `memguard reembed`
+    (wyszukiwanie pełnotekstowe działa od razu).
 
 ---
 
@@ -553,6 +612,18 @@ faktycznie nie ma `.memguard/`, odpal `memguard init`.
 To zwykle poprawne: recall milczy, gdy nie ma trafień, prompt jest krótszy niż 12 znaków
 albo zaczyna się od `/`. Sprawdź ręcznie: `memguard search "twoje słowa" --mode=fts`.
 
+**Edycja została odrzucona z blokiem `<memguard-gate>`.**
+To bramka déjà-vu, nie reguła: do pliku jest przypięty wpis `failure` i agent
+dostał go przed zmianą. Wystarczy ponowić edycję — druga próba przechodzi.
+Jeśli wpis jest nieaktualny, zastąp go (`supersedes`) albo zdejmij kotwicę
+(`memguard annotate N --anchor ""`); całą bramkę wyłącza
+`anchor_recall.pre_edit_failures: false`.
+
+**`doctor` ostrzega „hook matchers".**
+Rejestracja hooka pochodzi ze starszej wersji i nie obejmuje wszystkich narzędzi,
+które hook dziś obsługuje (np. WebFetch i wywołania MCP potrzebne do etykiety
+„unverified"). Hooki nadal działają; `memguard doctor --fix` przestawia matcher.
+
 **`memory_add` mówi "(FTS only)".**
 Brak `NVIDIA_API_KEY` — wspomnienie zapisane bez wektora, wyszukiwanie pełnotekstowe
 działa normalnie. Dodaj klucz do `.env`, by włączyć semantykę.
@@ -590,7 +661,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 384 testy, w pełni offline, bez kluczy
+python -m pytest -q     # 629 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -600,6 +671,31 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+> Dla wersji 0.9.0–0.10.0 nie ma tu wpisów — ich zmiany są w historii commitów.
+
+### Niewydane — 2026-11-11
+Pamięć, która działa przed błędem; higiena zapisu; pamięć zespołowa przez git.
+
+- **Bramka déjà-vu**: wpis `failure` zakotwiczony do pliku wstrzymuje pierwszą
+  w sesji edycję tego pliku i podaje swoją treść; ponowiona edycja przechodzi
+  (`anchor_recall.pre_edit_failures`, kanał ROI `gate`).
+- **Higiena zapisu**: sekrety redagowane przed zapisem; wpis z sesji, która
+  czytała treści zewnętrzne, dostaje etykietę `[unverified, saved after …]`
+  (`memguard annotate N --trust` ją zdejmuje).
+- **Pamięć zespołowa**: `memguard export` / `memguard import` przez
+  `.memguard/shared.jsonl` (klucz z treści, `merge=union`), auto-import na
+  starcie sesji.
+- **`memguard roi --misses`**: puste ręczne wyszukiwania, wpisy pobrane bez
+  wcześniejszej dostawy, wynik każdej odmowy bramki.
+- **Naprawa wyszukiwania**: zdaniowe zapytanie, w którym jedno słowo nie
+  występowało w żadnym wpisie, zwracało „No matching memories", gdy embedding
+  nie odpowiadał. Przy pustym wyniku wyszukiwanie ponawia się teraz w trybie
+  „dowolne słowo"; krótkie zapytania słowami kluczowymi działają jak dotąd.
+- **Samonaprawa wektorów**: po zapisie przez MCP, którego embedding się udał,
+  serwer uzupełnia do 3 wpisów bez wektora.
+- **Migracja matcherów hooków**: `init` i `doctor --fix` przestawiają matcher
+  pozostawiony przez starszą wersję; `doctor` ma osobną kontrolę „hook matchers".
 
 ### 0.8.0 — 2026-07-19
 Kierunek „rules first" z konsultacji strategicznej: egzekwowanie uniwersalne,
