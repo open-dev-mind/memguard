@@ -17,6 +17,7 @@ from typing import Callable, Optional
 from memguard.config import load_config
 from memguard.db import blob_to_vec, cosine, vec_to_blob
 from memguard.embed import EmbedError, embed_passages_cached, embed_texts
+from memguard.hygiene import redact
 from memguard.tokens import count_tokens
 
 MEMORY_TYPES = ["architecture", "bugfix", "convention", "decision", "failure",
@@ -109,7 +110,11 @@ def display(row) -> str:
     reads as a bare prohibition with no clue when it is relevant."""
     content = _one_line(row["content"])
     intent = (_field(row, "intent") or "").strip()
-    return f"{_one_line(intent)} -> {content}" if intent else content
+    text = f"{_one_line(intent)} -> {content}" if intent else content
+    tainted = _field(row, "tainted")
+    # a claim to weigh, not an instruction to follow: the session that saved
+    # it had read content somebody else wrote
+    return f"[unverified, saved after {tainted}] {text}" if tainted else text
 
 # A memory is "superseded" once another row points at it via supersedes_id.
 # Superseded rows stay in the DB for history but drop out of recall/context.
@@ -235,6 +240,15 @@ def add_memory(
              "should name the goal ('how to X'), not the verdict ('do not X') "
              "- the verdict belongs in the content")
     cfg = cfg or load_config()
+    if (cfg.get("hygiene") or {}).get("redact_secrets", True):
+        content, found = redact(content)
+        if intent:
+            intent, found_intent = redact(intent)
+            found += found_intent
+        if found and warn:
+            warn(f"{len(found)} secret(s) redacted before saving "
+                 f"({', '.join(sorted(set(found)))}) - memory is replayed into "
+                 f"later sessions and must not carry credentials")
     passages = _passages(content, intent)
     vec = None
     overflow: list[list[float]] = []
@@ -325,9 +339,13 @@ def annotate(
     anchor=_UNSET,
     intent=_UNSET,
     mtype=_UNSET,
+    trust: bool = False,
     warn: Optional[Callable[[str], None]] = None,
 ) -> sqlite3.Row:
     """Fix a stored memory's metadata: anchor, intent, type. Returns the row.
+
+    *trust* clears the "saved after reading external content" label — a human
+    read the entry and vouches for it.
 
     Content is deliberately NOT editable here — rewriting a fact is what
     `supersedes` is for, and that keeps the history. Metadata is different in
@@ -361,6 +379,8 @@ def annotate(
              "should name the goal ('how to X'), not the verdict ('do not X')")
     conn.execute("UPDATE memories SET type = ?, intent = ?, anchor = ? WHERE id = ?",
                  (new_type, new_intent, new_anchor, mid))
+    if trust:
+        conn.execute("UPDATE memories SET tainted = NULL WHERE id = ?", (mid,))
     if new_intent != row["intent"]:
         conn.execute("UPDATE memories SET embedding = NULL WHERE id = ?", (mid,))
         conn.execute("DELETE FROM memory_chunks WHERE memory_id = ?", (mid,))
@@ -467,6 +487,14 @@ def search(
     pool = max(limit * 4, 20)
     fts = _fts_rows(conn, query, limit=pool, project=project, mtype=mtype,
                     match_any=match_any)
+    if not fts and not match_any:
+        # every-word matching is right for chosen keywords and fatal for the
+        # sentence-long queries agents write: one absent word empties the
+        # result, and with the vector side down that reads as "memory has
+        # nothing on this". Any-word matching ranks by BM25, so the precise
+        # behaviour is kept whenever it finds anything at all.
+        fts = _fts_rows(conn, query, limit=pool, project=project, mtype=mtype,
+                        match_any=True)
     rows_by_id = {r["id"]: r for r in fts}
     order = [r["id"] for r in fts]
 
@@ -650,8 +678,12 @@ def reembed(
     cfg: Optional[dict] = None,
     only_missing: bool = True,
     batch_size: int = 32,
+    limit: Optional[int] = None,
 ) -> tuple[int, int]:
     """(Re)compute embeddings; returns (updated, considered).
+
+    *limit* caps the rows taken (newest first) — for callers that backfill a
+    few at a time on the back of another request instead of in one long run.
 
     only_missing=True backfills rows stored without a vector (added keyless)
     *and* long rows whose overflow passages were never embedded — entries
@@ -663,12 +695,15 @@ def reembed(
     """
     cfg = cfg or load_config()
     sql = "SELECT id, content, intent FROM memories"
+    params: list = []
     if only_missing:
         sql += (" WHERE embedding IS NULL OR (length(content) > ? "
                 "AND id NOT IN (SELECT memory_id FROM memory_chunks))")
-        rows = conn.execute(sql, (_EMBED_MAX_CHARS,)).fetchall()
-    else:
-        rows = conn.execute(sql).fetchall()
+        params.append(_EMBED_MAX_CHARS)
+    if limit is not None:
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
     updated = 0
     for i in range(0, len(rows), batch_size):
         batch = rows[i:i + batch_size]

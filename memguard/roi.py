@@ -33,10 +33,10 @@ from memguard.tokens import count_tokens
 # The session-start index has no suffix at all (`<memguard>`), so the optional
 # group must be able to match empty — and the closing tag is a backreference,
 # which keeps `<memguard>...</memguard-recall>` from ever pairing up.
-_BLOCK_RE = re.compile(r"<memguard(-recall|-anchor|)>(.*?)</memguard\1>", re.S)
+_BLOCK_RE = re.compile(r"<memguard(-recall|-anchor|-gate|)>(.*?)</memguard\1>", re.S)
 _ITEM_RE = re.compile(r"^- (\[user\] )?#(\d+) ")
 # tag suffix -> channel name stored in recall_roi
-_CHANNELS = {"-recall": "recall", "-anchor": "anchor", "": "session"}
+_CHANNELS = {"-recall": "recall", "-anchor": "anchor", "-gate": "gate", "": "session"}
 
 # Words too generic to prove the assistant used *this* memory.
 _STOPWORDS = {"memguard", "memory", "project", "session", "should", "always"}
@@ -112,14 +112,59 @@ def _injection_texts(entry: dict) -> list[str]:
     return [str(att.get("content") or ""), str(err or "")]
 
 
+def _tool_results(entry: dict) -> list[dict]:
+    content = (entry.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+
+
+def _result_text(block: dict) -> str:
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+    return ""
+
+
+def _gate_text(block: dict) -> str:
+    """The deja-vu gate's block, when *block* is the refusal that carried it.
+
+    A PreToolUse refusal is the one injection that does not arrive as an
+    attachment: the client hands it to the model as the refused tool's own
+    error result. Tool results are otherwise never read (see above — a command
+    that prints a block is an echo), so this goes by origin, not by content:
+    an error result the client itself prefixed as a PreToolUse hook error from
+    our hook command. A Bash call that merely printed a gate block has neither.
+    """
+    if not block.get("is_error"):
+        return ""
+    text = _result_text(block)
+    if not text.startswith("PreToolUse:") or "memguard hook pre-tool-use" not in text:
+        return ""
+    return text
+
+
+def _entries(lines: list[str]):
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
 def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
     """(scope, memory_id) -> {injected, used, tokens, by_channel} for one session.
 
     Injections come from every hook block a transcript carries: `<memguard-recall>`
-    (prompt recall), `<memguard-anchor>` (post-edit) and the bare `<memguard>`
+    (prompt recall), `<memguard-anchor>` (post-edit), `<memguard-gate>` (the
+    pre-edit refusal, see `_gate_text`) and the bare `<memguard>`
     session-start index — only lines carrying `#id` are attributable, so
     pre-0.3.0 blocks and session-start blocks written before ids were added
-    are skipped. All three are costed the same way, but `by_channel` keeps them
+    are skipped. All are costed the same way, but `by_channel` keeps them
     apart, because "this channel fires and what it delivers gets read" is
     otherwise unanswerable from the totals — the question that exposed the
     anchor channel being parsed out entirely.
@@ -130,33 +175,34 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
     inj: dict[tuple[str, int], dict] = {}
     fetched: set[tuple[str, int]] = set()
     texts: list[str] = []
-    for raw in lines:
-        try:
-            entry = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if not isinstance(entry, dict):
-            continue
+
+    def count(content: str, only: Optional[str] = None) -> None:
+        for suffix, block in _BLOCK_RE.findall(content):
+            tag = _CHANNELS[suffix]
+            if only is not None and tag != only:
+                continue
+            for line in block.splitlines():
+                m = _ITEM_RE.match(line.strip("\r"))
+                if not m:
+                    continue
+                key = ("user" if m.group(1) else "project", int(m.group(2)))
+                rec = inj.setdefault(key, {"injected": 0, "tokens": 0, "by_channel": {}})
+                tokens = count_tokens(line)
+                rec["injected"] += 1
+                rec["tokens"] += tokens
+                ch = rec["by_channel"].setdefault(tag, {"injected": 0, "tokens": 0})
+                ch["injected"] += 1
+                ch["tokens"] += tokens
+
+    for entry in _entries(lines):
         etype = entry.get("type")
         if etype == "attachment":
             for content in _injection_texts(entry):
-                if "<memguard" not in content:
-                    continue
-                for suffix, block in _BLOCK_RE.findall(content):
-                    tag = _CHANNELS[suffix]
-                    for line in block.splitlines():
-                        m = _ITEM_RE.match(line.strip("\r"))
-                        if not m:
-                            continue
-                        key = ("user" if m.group(1) else "project", int(m.group(2)))
-                        rec = inj.setdefault(key, {"injected": 0, "tokens": 0,
-                                                   "by_channel": {}})
-                        tokens = count_tokens(line)
-                        rec["injected"] += 1
-                        rec["tokens"] += tokens
-                        ch = rec["by_channel"].setdefault(tag, {"injected": 0, "tokens": 0})
-                        ch["injected"] += 1
-                        ch["tokens"] += tokens
+                if "<memguard" in content:
+                    count(content)
+        elif etype == "user":
+            for block in _tool_results(entry):
+                count(_gate_text(block), only="gate")
         elif etype == "assistant":
             content = (entry.get("message") or {}).get("content")
             if isinstance(content, str):
@@ -190,10 +236,182 @@ def parse_transcript(lines: list[str], resolve_content: Resolver) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# behaviour: what the agent did where memory should have helped
+# --------------------------------------------------------------------------- #
+
+_NO_HITS = "No matching memories"
+_EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+
+
+def _tool_uses(entry: dict) -> list[dict]:
+    content = (entry.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+
+
+def misses(lines: list[str]) -> list[dict]:
+    """Where the agent had to go looking, in one session.
+
+    Two kinds, both things automatic delivery should have made unnecessary:
+      * `empty` — a manual search that came back with nothing. Either the
+        store has no answer or search failed to find one; the query is the
+        agent's own statement of what it needed, which is what makes it worth
+        replaying against the store.
+      * `fetch` — a memory pulled by id that no channel had delivered before
+        in this session: one the agent knew to ask for but was not shown.
+    Each carries the user's last prompt for context — not as a query: on this
+    project's transcripts those prompts were continuations ("yes, go on") or
+    empty, which is why they are not turned into benchmark probes.
+    """
+    out: list[dict] = []
+    delivered: set[tuple[str, int]] = set()
+    searches: dict[str, str] = {}
+    prompt = ""
+
+    def deliver(content: str) -> None:
+        for _suffix, block in _BLOCK_RE.findall(content):
+            for line in block.splitlines():
+                m = _ITEM_RE.match(line.strip("\r"))
+                if m:
+                    delivered.add(("user" if m.group(1) else "project", int(m.group(2))))
+
+    for entry in _entries(lines):
+        etype = entry.get("type")
+        if etype == "attachment":
+            for content in _injection_texts(entry):
+                deliver(content)
+        elif etype == "user":
+            text = _prompt_text((entry.get("message") or {}).get("content"))
+            if text:
+                prompt = text
+            for block in _tool_results(entry):
+                deliver(_gate_text(block))
+                query = searches.pop(str(block.get("tool_use_id")), None)
+                if query is not None and _NO_HITS in _result_text(block):
+                    out.append({"kind": "empty", "query": query, "prompt": prompt})
+        elif etype == "assistant":
+            for use in _tool_uses(entry):
+                if not str(use.get("name", "")).endswith(
+                        ("memory_query", "memory_search", "memory_get")):
+                    continue
+                args = use.get("input") or {}
+                if args.get("id") is not None:
+                    try:
+                        key = (args.get("scope") or "project", int(args["id"]))
+                    except (TypeError, ValueError):
+                        continue
+                    if key not in delivered:
+                        out.append({"kind": "fetch", "scope": key[0], "memory_id": key[1],
+                                    "prompt": prompt})
+                        delivered.add(key)
+                elif args.get("query"):
+                    searches[str(use.get("id"))] = str(args["query"])
+    return out
+
+
+def gate_outcomes(lines: list[str]) -> list[dict]:
+    """What the agent did after each deja-vu refusal, in one session.
+
+    The gate holds an edit back once and shows the dead end recorded for the
+    file. Whether that changed anything is visible in the next edit of the
+    same file:
+      * `repeated`  — the identical edit again: the dead end did not apply
+        (or was ignored);
+      * `revised`   — a different edit: the agent changed what it was doing;
+      * `abandoned` — the file was not edited again in this session.
+    Only `revised` and `abandoned` are behaviour the memory may have caused,
+    and neither proves it did — but a gate that only ever scores `repeated`
+    costs a round-trip per file and buys nothing.
+    """
+    uses: dict[str, dict] = {}
+    waiting: dict[str, dict] = {}  # file -> gate whose next edit decides the outcome
+    out: list[dict] = []
+    for entry in _entries(lines):
+        etype = entry.get("type")
+        if etype == "assistant":
+            for use in _tool_uses(entry):
+                if use.get("name") not in _EDIT_TOOLS:
+                    continue
+                args = use.get("input") or {}
+                fp = args.get("file_path") or args.get("notebook_path") or ""
+                uses[str(use.get("id"))] = {"file": fp, "input": args}
+                # any later identical edit settles it; a different one is only
+                # "revised" until then — a batch of edits to one file sends the
+                # sibling edits through before the held one is repeated
+                gate = waiting.get(fp)
+                if gate is not None:
+                    if args == gate["input"]:
+                        gate["outcome"] = "repeated"
+                        del waiting[fp]
+                    else:
+                        gate["outcome"] = "revised"
+        elif etype == "user":
+            for block in _tool_results(entry):
+                text = _gate_text(block)
+                use = uses.get(str(block.get("tool_use_id")))
+                if use is None or "<memguard-gate>" not in text:
+                    continue
+                ids = [int(m.group(2)) for line in text.splitlines()
+                       if (m := _ITEM_RE.match(line.strip("\r")))]
+                gate = {"file": use["file"], "memory_ids": ids, "input": use["input"],
+                        "outcome": "abandoned"}
+                out.append(gate)
+                waiting[use["file"]] = gate
+    return [{k: g[k] for k in ("file", "memory_ids", "outcome")} for g in out]
+
+
+def _recent(root: Path, max_files: int) -> list[list[str]]:
+    tdir = transcript_dir(root)
+    if not tdir.is_dir():
+        return []
+    try:
+        files = sorted(tdir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)[:max_files]
+    except OSError:
+        return []
+    out = []
+    for f in files:
+        try:
+            out.append(f.read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            continue
+    return out
+
+
+def format_behaviour(root: Path, *, max_files: int = 20) -> str:
+    """ASCII-only: misses and gate outcomes over the newest transcripts.
+    Computed from the transcripts on each call — nothing here is stored."""
+    sessions = _recent(root, max_files)
+    found = [m for lines in sessions for m in misses(lines)]
+    gates = [g for lines in sessions for g in gate_outcomes(lines)]
+    empty = [m for m in found if m["kind"] == "empty"]
+    fetch = [m for m in found if m["kind"] == "fetch"]
+    lines = [f"Behaviour over {len(sessions)} session(s):",
+             f"  manual searches that found nothing: {len(empty)}"]
+    for m in empty[:10]:
+        lines.append(f"    ? {' '.join(m['query'].split())[:90]}")
+    lines.append(f"  memories fetched by id without having been delivered: {len(fetch)}")
+    for m in fetch[:10]:
+        tag = "" if m["scope"] == "project" else "[user] "
+        lines.append(f"    {tag}#{m['memory_id']}  after: "
+                     f"{' '.join(m['prompt'].split())[:60] or '(no prompt)'}")
+    lines.append(f"  deja-vu gate refusals: {len(gates)}")
+    if gates:
+        tally = {k: sum(1 for g in gates if g["outcome"] == k)
+                 for k in ("revised", "abandoned", "repeated")}
+        lines.append(f"    revised {tally['revised']}, abandoned {tally['abandoned']}, "
+                     f"repeated unchanged {tally['repeated']}")
+        for g in gates[:10]:
+            ids = ", ".join(f"#{i}" for i in g["memory_ids"]) or "?"
+            lines.append(f"    {g['outcome']:<9} {Path(g['file']).name}  ({ids})")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
 # work-state extraction (WP6 stage 3: PreCompact insurance)
 # --------------------------------------------------------------------------- #
 
-_EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 _MAX_FILES = 5
 
 

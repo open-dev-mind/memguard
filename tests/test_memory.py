@@ -172,6 +172,15 @@ def test_reembed_backfills_vectorless(conn, cfg, monkeypatch):
     assert row["embedding"] == vec_to_blob([9.0, 9.0])
 
 
+def test_reembed_limit_takes_the_newest_missing_rows(conn, cfg, monkeypatch):
+    ids = [_add(conn, f"stored keyless {i}", cfg=cfg)[0] for i in range(4)]
+    monkeypatch.setattr(memory, "embed_texts",
+                        lambda texts, input_type, cfg: [[1.0, 0.0] for _ in texts])
+    assert memory.reembed(conn, cfg=cfg, limit=3) == (3, 3)
+    left = conn.execute("SELECT id FROM memories WHERE embedding IS NULL").fetchall()
+    assert [r["id"] for r in left] == [ids[0]]
+
+
 def test_reembed_all_refreshes_everything(conn, cfg, monkeypatch):
     rid, _ = _add(conn, "vector from the old model", cfg=cfg)
     conn.execute("UPDATE memories SET embedding = ? WHERE id = ?",
@@ -518,3 +527,19 @@ def test_annotate_keeps_the_vector_when_only_the_anchor_changes(conn, monkeypatc
 def test_annotate_unknown_id_is_an_error(conn):
     with pytest.raises(ValueError, match="no memory"):
         memory.annotate(conn, 999, anchor="x.py")
+
+
+def test_search_falls_back_to_any_word_when_every_word_finds_nothing(conn, cfg):
+    """An agent's sentence-long query must not dead-end on one absent word."""
+    rid, _ = _add(conn, "reembed after switching the embedding model", cfg=cfg)
+    _add(conn, "auth goes through JWT", cfg=cfg)
+    hits = memory.search(conn, "embedding model provider dimension change reembed",
+                         mode="fts", cfg=cfg)
+    assert [h["id"] for h in hits] == [rid]
+
+
+def test_search_stays_precise_when_every_word_matches_something(conn, cfg):
+    both, _ = _add(conn, "deploy with docker compose", cfg=cfg)
+    _add(conn, "docker images are built in CI", cfg=cfg)
+    hits = memory.search(conn, "docker compose", mode="fts", cfg=cfg)
+    assert [h["id"] for h in hits] == [both]

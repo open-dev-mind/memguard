@@ -276,10 +276,12 @@ def search(query, mode, limit, mtype, project, scope) -> None:
 @click.option("--intent", default=None,
               help="The goal it answers, as asked beforehand; '' clears it.")
 @click.option("--type", "mtype", type=click.Choice(mem.MEMORY_TYPES), default=None)
+@click.option("--trust", is_flag=True,
+              help="Clear the 'saved after reading external content' label.")
 @click.option("--scope", type=click.Choice(["project", "user"]), default="project",
               help="Which store the id lives in (ids are per-store).")
-def annotate(mid, anchor, intent, mtype, scope) -> None:
-    """Fix an existing memory's anchor / intent / type.
+def annotate(mid, anchor, intent, mtype, trust, scope) -> None:
+    """Fix an existing memory's anchor / intent / type / trust label.
 
     For the metadata that decides whether a memory is ever FOUND. The text
     itself is not editable: rewriting a fact is what `supersede` is for, and
@@ -289,8 +291,9 @@ def annotate(mid, anchor, intent, mtype, scope) -> None:
     from memguard import scopes  # noqa: PLC0415
 
     unset = mem._UNSET
-    if anchor is None and intent is None and mtype is None:
-        raise click.ClickException("nothing to change: pass --anchor, --intent or --type")
+    if anchor is None and intent is None and mtype is None and not trust:
+        raise click.ClickException(
+            "nothing to change: pass --anchor, --intent, --type or --trust")
     conn = scopes.write_conn(db.find_root() if scope == "user" else _project_root(), scope)
     try:
         row = mem.annotate(
@@ -298,6 +301,7 @@ def annotate(mid, anchor, intent, mtype, scope) -> None:
             anchor=unset if anchor is None else anchor,
             intent=unset if intent is None else intent,
             mtype=unset if mtype is None else mtype,
+            trust=trust,
             warn=lambda m: click.echo(f"[warn] {m}", err=True))
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -353,6 +357,9 @@ def show(mid, scope) -> None:
         click.echo(f"tags: {row['tags']}")
     if row["anchor"]:
         click.echo(f"anchor: {row['anchor']}")
+    if row["tainted"]:
+        click.echo(f"unverified: saved after {row['tainted']} "
+                   f"(`memguard annotate {mid} --trust` clears this)")
 
 
 @cli.command()
@@ -433,11 +440,21 @@ def bench(path, mode, limit, min_hit_rate, scaffold, do_calibrate) -> None:
 @cli.command()
 @click.option("--max-files", default=50, help="Newest transcripts to consider.")
 @click.option("--rescan", is_flag=True, help="Forget scan history and mine everything again.")
-def roi(max_files, rescan) -> None:
+@click.option("--misses", is_flag=True,
+              help="Show where the agent had to go looking instead: empty manual "
+                   "searches, undelivered memories fetched by id, and what "
+                   "happened after each pre-edit gate refusal.")
+def roi(max_files, rescan, misses) -> None:
     """Mine Claude Code transcripts: which injected memories were actually used."""
     from memguard import roi as roi_mod  # noqa: PLC0415
 
     root = _project_root()
+    if misses:
+        if not roi_mod.transcript_dir(root).is_dir():
+            raise click.ClickException(
+                f"no Claude Code transcripts at {roi_mod.transcript_dir(root)}")
+        click.echo(roi_mod.format_behaviour(root, max_files=max_files))
+        return
     conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
     if rescan:
         conn.execute("DELETE FROM roi_scans")
@@ -530,6 +547,46 @@ def reembed(do_all) -> None:
         raise click.ClickException(f"embedding failed: {exc}") from exc
     click.echo(f"embedded {updated}/{total}"
                + ("" if do_all else " memorie(s) missing a vector"))
+
+
+@cli.command()
+def export() -> None:
+    """Write active project memories to .memguard/shared.jsonl for git.
+
+    Commit the file to share memory with the team; teammates' sessions import
+    it on start. Secrets are redacted on the way out.
+    """
+    from memguard import share  # noqa: PLC0415
+
+    root = _project_root()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    try:
+        count, touched = share.export_file(conn, root)
+    finally:
+        conn.close()
+    click.echo(f"exported {count} memorie(s) to {share.shared_path(root)}")
+    if touched:
+        click.echo("added a merge=union line to .gitattributes - commit it too, "
+                   "or concurrent exports will conflict")
+
+
+@cli.command(name="import")
+def import_() -> None:
+    """Import .memguard/shared.jsonl into the project store (idempotent)."""
+    from memguard import share  # noqa: PLC0415
+
+    root = _project_root()
+    conn = db.connect(root / db.DIR_NAME / db.DB_NAME)
+    try:
+        result = share.import_file(conn, root)
+    finally:
+        conn.close()
+    if result is None:
+        raise click.ClickException(f"no {share.shared_path(root)} (run `memguard export`)")
+    added, retired = result
+    click.echo(f"imported {added} new memorie(s), {retired} of them superseding a local one")
+    if added:
+        click.echo("run `memguard reembed` to make them vector-searchable")
 
 
 @cli.command()

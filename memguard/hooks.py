@@ -20,7 +20,19 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from memguard import __version__, db, memory, report, roi, rules, scopes, verify, worklog
+from memguard import (
+    __version__,
+    db,
+    hygiene,
+    memory,
+    report,
+    roi,
+    rules,
+    scopes,
+    share,
+    verify,
+    worklog,
+)
 from memguard.config import load_config
 from memguard.embed import EmbedError, rerank
 from memguard.rules import _rel_posix  # one definition of "path relative to the repo"
@@ -507,10 +519,7 @@ def anchor_block(root: Optional[Path], payload: dict) -> str:
     cfg = load_config(root)["anchor_recall"]
     if not cfg.get("enabled", True) or root is None:
         return ""
-    if (payload.get("tool_name") or "") not in rules.EDIT_TOOLS:
-        return ""
-    tin = payload.get("tool_input") or {}
-    fp = tin.get("file_path") or tin.get("notebook_path") or ""
+    fp = _edited_file(payload)
     if not fp:
         return ""
     try:
@@ -518,45 +527,164 @@ def anchor_block(root: Optional[Path], payload: dict) -> str:
     except FileNotFoundError:
         return ""
     try:
-        rows = memory.anchored(conn, active_only=True)
-        if not rows:
-            return ""
-        path = Path(fp)
-        rel = _rel_posix(fp, payload.get("cwd") or str(root))
-        hits = [r for r in rows if _anchor_matches(r["anchor"], path, rel, path.name)]
         session_id = str(payload.get("session_id") or "")
-        if session_id:
-            # shares the recall dedup table on purpose: a memory already
-            # injected by prompt recall this session must not arrive twice
-            # through the other channel, and vice versa
-            seen = memory.recalled(conn, session_id)
-            hits = [r for r in hits if ("project", r["id"]) not in seen]
+        rel, hits = _anchor_hits(conn, root, payload, fp, session_id)
         if not hits:
             return ""
-        budget = int(cfg.get("budget_tokens", 300))
         header = (f"<memguard-anchor>The edit to {rel} went through. Memory "
                   f"anchored to this file (check it before building on this "
                   f"change; if one contradicts the code, the code wins - "
                   f"memory_add supersedes=N):")
-        used = count_tokens(header)
-        lines, kept = [header], []
-        for r in hits[:int(cfg.get("limit", 2))]:
-            row = dict(r)
-            row["scope"] = "project"
-            line = _recall_line(row, "pointer")
-            tokens = count_tokens(line)
-            if used + tokens > budget:
-                continue
-            used += tokens
-            lines.append(line)
-            kept.append(("project", r["id"]))
+        return _anchor_render(conn, cfg, session_id, header, hits,
+                              "pointer", "</memguard-anchor>")
+    finally:
+        conn.close()
+
+
+def _edited_file(payload: dict) -> str:
+    if (payload.get("tool_name") or "") not in rules.EDIT_TOOLS:
+        return ""
+    tin = payload.get("tool_input") or {}
+    return tin.get("file_path") or tin.get("notebook_path") or ""
+
+
+def _anchor_hits(conn, root: Path, payload: dict, fp: str,
+                 session_id: str) -> tuple[str, list]:
+    """(repo-relative path, active memories anchored to *fp* not yet delivered
+    to this session)."""
+    rel = _rel_posix(fp, payload.get("cwd") or str(root))
+    rows = memory.anchored(conn, active_only=True)
+    if not rows:
+        return rel, []
+    path = Path(fp)
+    hits = [r for r in rows if _anchor_matches(r["anchor"], path, rel, path.name)]
+    if session_id:
+        # shares the recall dedup table on purpose: a memory already
+        # injected by prompt recall this session must not arrive twice
+        # through the other channel, and vice versa
+        seen = memory.recalled(conn, session_id)
+        hits = [r for r in hits if ("project", r["id"]) not in seen]
+    return rel, hits
+
+
+def _anchor_lines(cfg: dict, header: str, hits: list,
+                  style: str) -> tuple[list[str], list[tuple[str, int]]]:
+    budget = int(cfg.get("budget_tokens", 300))
+    used = count_tokens(header)
+    lines, kept = [header], []
+    for r in hits[:int(cfg.get("limit", 2))]:
+        row = dict(r)
+        row["scope"] = "project"
+        line = _recall_line(row, style)
+        tokens = count_tokens(line)
+        if used + tokens > budget:
+            continue
+        used += tokens
+        lines.append(line)
+        kept.append(("project", r["id"]))
+    return lines, kept
+
+
+def _anchor_render(conn, cfg: dict, session_id: str, header: str, hits: list,
+                   style: str, closing: str) -> str:
+    lines, kept = _anchor_lines(cfg, header, hits, style)
+    if not kept:
+        return ""
+    if session_id:
+        memory.log_recall(conn, session_id, kept)
+    memory.touch(conn, [mid for _scope, mid in kept])
+    lines.append(closing)
+    return "\n".join(lines)
+
+
+def failure_gate(root: Optional[Path], payload: dict) -> str:
+    """Deja-vu gate (PreToolUse): a dead end anchored to this file is delivered
+    BEFORE the edit, by refusing the first attempt.
+
+    `anchor_block` speaks after the tool ran, which is fine for context but too
+    late for a `failure` memory — by then the approach it warns against is
+    already on disk. The refusal is one-shot: delivery lands in the same
+    session dedup table, so the retry passes and PostToolUse stays silent
+    about the same memory. Without a session id nothing can be deduped and
+    the gate would refuse forever, so it stays out of the way instead.
+    """
+    cfg = load_config(root)["anchor_recall"]
+    if (root is None or not cfg.get("enabled", True)
+            or not cfg.get("pre_edit_failures", True)):
+        return ""
+    fp = _edited_file(payload)
+    session_id = str(payload.get("session_id") or "")
+    if not fp or not session_id:
+        return ""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return ""
+    try:
+        rel, hits = _anchor_hits(conn, root, payload, fp, session_id)
+        hits = [r for r in hits if r["type"] == "failure"]
+        if not hits:
+            return ""
+        header = (f"<memguard-gate>Edit to {rel} held back once: a dead end is "
+                  f"recorded for this file. Read it, then repeat the edit if it "
+                  f"still stands (it will go through); if the memory contradicts "
+                  f"the code, the code wins - memory_add supersedes=N:")
+        lines, kept = _anchor_lines(cfg, header, hits, "full")
+        if len(kept) < len(hits):
+            lines, kept = _anchor_lines(cfg, header, hits, "pointer")
         if not kept:
             return ""
-        if session_id:
-            memory.log_recall(conn, session_id, kept)
+        rest = [r["id"] for r in hits if ("project", r["id"]) not in kept]
+        if rest:
+            lines.append("also recorded for this file: "
+                         + ", ".join(f"memory_query({i})" for i in rest))
+        # every hit is logged, shown in full or not: the refusal is one-shot
+        # per file, and a leftover would refuse the retry it just promised
+        memory.log_recall(conn, session_id, [("project", r["id"]) for r in hits])
         memory.touch(conn, [mid for _scope, mid in kept])
-        lines.append("</memguard-anchor>")
+        lines.append("</memguard-gate>")
         return "\n".join(lines)
+    finally:
+        conn.close()
+
+
+def _track_taint(root: Optional[Path], payload: dict) -> None:
+    """PostToolUse on non-edit tools: note that the session read external
+    content, and label a memory saved after that (hygiene.py). The MCP server
+    cannot do this itself — only a hook is told which session it runs in."""
+    tool = payload.get("tool_name") or ""
+    session_id = str(payload.get("session_id") or "")
+    if not session_id or root is None:
+        return
+    if not load_config(root)["hygiene"].get("taint", True):
+        return
+    if hygiene.is_external(tool):
+        conn = _connect(root)
+        try:
+            hygiene.mark_session(conn, session_id, tool)
+        finally:
+            conn.close()
+        return
+    if not hygiene.is_memory_add(tool):
+        return
+    saved = hygiene.saved_memory(payload.get("tool_response"))
+    if saved is None:
+        return
+    mid, scope = saved
+    conn = _connect(root)
+    try:
+        source = hygiene.session_source(conn, session_id)
+        target = scopes.user_conn() if scope == "user" else conn
+        if target is None:
+            return
+        try:
+            target.execute(
+                "UPDATE memories SET session = COALESCE(session, ?), "
+                "tainted = COALESCE(tainted, ?) WHERE id = ?", (session_id, source, mid))
+            target.commit()
+        finally:
+            if target is not conn:
+                target.close()
     finally:
         conn.close()
 
@@ -675,6 +803,24 @@ def _roi_autoscan(root: Optional[Path]) -> None:
         pass
 
 
+def _share_autoimport(root: Optional[Path]) -> None:
+    """Pick up teammates' memories after a pull, before the session index is
+    built so they show up in it as new. Guarded: a bad shared file must not
+    cost the session its start block."""
+    try:
+        if root is None or not load_config(root)["share"].get("auto_import", True):
+            return
+        if not share.shared_path(root).exists():
+            return
+        conn = _connect(root)
+        try:
+            share.import_file(conn, root, only_if_changed=True)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - import is a convenience, not a gate
+        pass
+
+
 def _normalize_payload(payload: dict) -> dict:
     """Smooth client payload quirks at the boundary so the rules engine sees
     one shape: Kimi's Edit/Write pass `tool_input.path` where Claude passes
@@ -728,9 +874,19 @@ def handle_hook(event: str, payload: dict,
                 _record_rule_fires(root, [reason], "block")
                 _record_action(root, payload, "block", reason, cfg)
                 return (2, "", f"MemGuard blocked this: {reason}")
+            try:
+                gate = failure_gate(root, payload)
+            except Exception:  # noqa: BLE001 - a memory lookup must not block an edit
+                gate = ""
+            if gate:
+                _record_action(root, payload, "gate", None, cfg)
+                return (2, "", gate)
             _record_action(root, payload, "allow", None, cfg)
             return (0, "", "")
         if event == "post-tool-use":
+            if (payload.get("tool_name") or "") not in rules.EDIT_TOOLS:
+                _track_taint(root, payload)
+                return (0, "", "")
             notes = rules.run_post_tool_use(rules.load_rules(root), payload)
             if notes:
                 _record_rule_fires(root, notes, "after_edit")
@@ -757,6 +913,7 @@ def handle_hook(event: str, payload: dict,
             return (0, "", "")
         if event == "session-start":
             _roi_autoscan(root)
+            _share_autoimport(root)
             parts = [worklog_index(root, payload, client=client),
                      session_index(root, payload, client=client)]
             return (0, "\n".join(p for p in parts if p), "")

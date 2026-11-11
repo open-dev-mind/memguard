@@ -891,6 +891,70 @@ def test_broken_anchor_regex_never_breaks_the_hook(root, conn, cfg):
                         "tool_input": {"file_path": str(root / "a.py")}}) == (0, "", "")
 
 
+# --- deja-vu gate: a failure anchored to the file arrives before the edit ----
+
+def _failure(conn, cfg, content, anchor, intent="how to cache the pool"):
+    return memory.add_memory(conn, content, "failure", cfg=cfg, embed=False,
+                             anchor=anchor, intent=intent)[0]
+
+
+def _edit(root, session_id, name="a.py"):
+    return {"tool_name": "Edit", "cwd": str(root), "session_id": session_id,
+            "tool_input": {"file_path": str(root / name)}}
+
+
+def test_failure_gate_refuses_first_edit_then_lets_the_retry_through(root, conn, cfg):
+    mid = _failure(conn, cfg, "a module-level cache deadlocks under WAL", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    code, _out, err = handle_hook("pre-tool-use", _edit(root, "g1"))
+    assert code == 2
+    assert f"#{mid}" in err and "<memguard-gate>" in err and "deadlocks under WAL" in err
+    assert handle_hook("pre-tool-use", _edit(root, "g1")) == (0, "", "")
+    # delivered once already: the post-edit channel must not repeat it
+    assert handle_hook("post-tool-use", _edit(root, "g1")) == (0, "", "")
+
+
+def test_failure_gate_ignores_other_memory_types(root, conn, cfg):
+    _anchored(conn, cfg, "context, not a dead end", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    assert handle_hook("pre-tool-use", _edit(root, "g2")) == (0, "", "")
+
+
+def test_failure_gate_needs_a_session_to_dedup_against(root, conn, cfg):
+    _failure(conn, cfg, "a module-level cache deadlocks under WAL", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    payload = _edit(root, "")
+    assert handle_hook("pre-tool-use", payload) == (0, "", "")
+
+
+def test_failure_gate_can_be_switched_off(root, conn, cfg):
+    _failure(conn, cfg, "a module-level cache deadlocks under WAL", "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    _write_cfg(root, "anchor_recall:\n  pre_edit_failures: false\n")
+    assert handle_hook("pre-tool-use", _edit(root, "g3")) == (0, "", "")
+
+
+def test_failure_gate_falls_back_to_a_pointer_when_the_text_is_too_long(root, conn, cfg):
+    mid = _failure(conn, cfg, "the long story of why this broke " * 80, "a.py")
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    code, _out, err = handle_hook("pre-tool-use", _edit(root, "g4"))
+    assert code == 2 and f"memory_query({mid})" in err
+
+
+def test_failure_gate_is_one_shot_however_many_dead_ends_the_file_has(root, conn, cfg):
+    ids = [_failure(conn, cfg, f"dead end number {i} " * 30, "a.py") for i in range(4)]
+    (root / "a.py").write_text("z = 3", encoding="utf-8")
+    code, _out, err = handle_hook("pre-tool-use", _edit(root, "g5"))
+    assert code == 2 and all(str(i) in err for i in ids)
+    assert handle_hook("pre-tool-use", _edit(root, "g5")) == (0, "", "")
+
+
+def test_failure_gate_block_is_attributed_to_its_own_roi_channel():
+    from memguard import roi
+    block = "<memguard-gate>held back:\n- #7 [failure] x -> y\n</memguard-gate>"
+    assert [roi._CHANNELS[s] for s, _b in roi._BLOCK_RE.findall(block)] == ["gate"]
+
+
 def test_recall_line_leads_with_the_intent(root, conn, cfg):
     """What lands in the context has to answer 'when does this apply', or a
     failure reads as a bare prohibition."""

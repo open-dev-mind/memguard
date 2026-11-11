@@ -53,7 +53,10 @@ CREATE TABLE IF NOT EXISTS memories (
     -- filesystem in CI"). It is a second, separately weighted search surface,
     -- and the only thing that makes negative knowledge findable: a `failure`
     -- says "don't", but the query that has to reach it says "how do I".
-    intent       TEXT
+    intent       TEXT,
+    -- Set when the memory was saved in a session that had read external
+    -- content: the tool that brought it in. NULL = clean or cleared by a human.
+    tainted      TEXT
 );
 """
 
@@ -192,6 +195,14 @@ CREATE TABLE IF NOT EXISTS capture_queue (
     status       TEXT NOT NULL DEFAULT 'open',   -- open|accepted|rejected|expired
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     decided_at   TEXT
+);
+
+-- Sessions that read external content (web, foreign MCP servers); a memory
+-- saved later in one of them is labelled with `source` (hygiene.py).
+CREATE TABLE IF NOT EXISTS tainted_sessions (
+    session_id   TEXT PRIMARY KEY,
+    source       TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- WP7/K1: per-client watermark for delta SessionStart injection. The first
@@ -444,6 +455,7 @@ _MEMORIES_ADDED_COLUMNS = {
     "supersedes_id": "INTEGER",
     "anchor": "TEXT",
     "intent": "TEXT",
+    "tainted": "TEXT",
 }
 
 

@@ -34,6 +34,18 @@ def test_tools_list(conn):
         assert t["inputSchema"]["type"] == "object"
 
 
+def test_add_backfills_missing_vectors_only_when_the_provider_answered(root, conn, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mcp.memory, "reembed",
+                        lambda c, *, cfg, limit: calls.append(limit))
+    add = {"name": "memory_add", "arguments": {"content": "stored without a provider"}}
+    _call(conn, "tools/call", add)
+    assert calls == []
+    monkeypatch.setattr(mcp.memory, "add_memory", lambda *a, **k: (1, True))
+    _call(conn, "tools/call", add)
+    assert calls == [mcp._BACKFILL_PER_ADD]
+
+
 def test_add_then_search_roundtrip(root, conn):
     add = _call(conn, "tools/call",
                 {"name": "memory_add",

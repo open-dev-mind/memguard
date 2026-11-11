@@ -175,6 +175,18 @@ def _check_hooks(root: Path) -> Check:
     return Check("claude hooks", OK, f"all {len(bootstrap.HOOK_DEFS)} events registered")
 
 
+def _check_hook_matchers(root: Path) -> Check:
+    """Its own check, not a status of `claude hooks`: the hooks do run, they
+    just are not shown every tool the current release wants them to see."""
+    data = bootstrap._load_json(root / ".claude" / "settings.json")
+    stale = bootstrap.stale_claude_matchers(data)
+    if stale:
+        return Check("hook matchers", WARN,
+                     f"matcher from an older release on: {', '.join(stale)} - "
+                     "the hook is not shown every tool it handles now", fixable=True)
+    return Check("hook matchers", OK, "matchers cover the tools each hook handles")
+
+
 def _registered_hook_exe(root: Path) -> Optional[str]:
     """Interpreter the registered hook command actually launches, quotes stripped."""
     data = bootstrap._load_json(root / ".claude" / "settings.json")
@@ -553,6 +565,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_global_mcp("antigravity mcp", bootstrap._antigravity_mcp_paths(home)))
     checks.append(_check_kimi_hooks(home))
     checks.append(_check_hooks(root))
+    checks.append(_check_hook_matchers(root))
     checks.append(_check_hook_python(root, probe=probe))
     checks.append(_check_hook_latency(root, probe=probe))
     checks.append(_check_git_hooks(root))

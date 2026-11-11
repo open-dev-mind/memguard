@@ -352,7 +352,9 @@ HOOK_MARKER = "-m memguard hook "
 HOOK_DEFS: dict[str, dict] = {
     "PreToolUse": {"matcher": "|".join(sorted(EDIT_TOOLS | SHELL_TOOLS)),
                    "hooks": [{"type": "command", "command": _HOOK_CMD + "pre-tool-use"}]},
-    "PostToolUse": {"matcher": "Edit|Write|MultiEdit|NotebookEdit",
+    # beyond the edit tools: external reads and MCP calls, so a session that
+    # ingested outside content is known when it later saves a memory
+    "PostToolUse": {"matcher": "Edit|Write|MultiEdit|NotebookEdit|WebFetch|WebSearch|mcp__.*",
                     "hooks": [{"type": "command", "command": _HOOK_CMD + "post-tool-use"}]},
     "Stop": {"hooks": [{"type": "command", "command": _HOOK_CMD + "stop"}]},
     "SessionStart": {"hooks": [{"type": "command", "command": _HOOK_CMD + "session-start"}]},
@@ -416,6 +418,23 @@ def _merge_mcp_json(target: Path, echo: Callable[[str], None]) -> None:
     echo("  merge  .mcp.json (+ memguard MCP server)")
 
 
+def stale_claude_matchers(data: dict) -> list[str]:
+    """Hook events whose memguard entry carries a matcher from an older
+    release. The entry is ours (it runs our command), so its matcher is ours
+    to move — and a stale one silently narrows what the hook ever sees. A
+    catch-all ("*" or none) already shows the hook everything and is left."""
+    stale = []
+    for event, definition in HOOK_DEFS.items():
+        if "matcher" not in definition:
+            continue
+        for entry in (data.get("hooks") or {}).get(event) or []:
+            if (any(HOOK_MARKER in (h.get("command") or "") for h in (entry.get("hooks") or []))
+                    and entry.get("matcher") not in (None, "", "*", definition["matcher"])):
+                stale.append(event)
+                break
+    return stale
+
+
 def _merge_claude_settings(target: Path, echo: Callable[[str], None]) -> None:
     path = target / ".claude" / "settings.json"
     data = _load_json(path)
@@ -423,16 +442,21 @@ def _merge_claude_settings(target: Path, echo: Callable[[str], None]) -> None:
     added = 0
     for event, definition in HOOK_DEFS.items():
         entries = hooks.setdefault(event, [])
-        present = any(
-            HOOK_MARKER in (h.get("command") or "")
-            for entry in entries for h in (entry.get("hooks") or [])
-        )
-        if not present:
+        ours = [entry for entry in entries
+                if any(HOOK_MARKER in (h.get("command") or "")
+                       for h in (entry.get("hooks") or []))]
+        if not ours:
             entries.append(definition)
             added += 1
-    if added:
+    retargeted = len(stale_claude_matchers(data))
+    for event in stale_claude_matchers(data):
+        for entry in hooks[event]:
+            if any(HOOK_MARKER in (h.get("command") or "") for h in (entry.get("hooks") or [])):
+                entry["matcher"] = HOOK_DEFS[event]["matcher"]
+    if added or retargeted:
         _dump_json(path, data)
-        echo(f"  merge  .claude/settings.json (+{added} hook events)")
+        echo(f"  merge  .claude/settings.json (+{added} hook events, "
+             f"{retargeted} matcher(s) updated)")
     else:
         echo("  keep   .claude/settings.json (hooks already registered)")
 

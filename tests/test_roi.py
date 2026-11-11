@@ -387,3 +387,100 @@ def test_summary_hides_the_breakdown_when_one_channel_did_everything(root, conn)
         _attachment("- #4 [decision] the only channel here") + "\n", encoding="utf-8")
     roi.scan_project(conn, root, resolve_content=_resolver({}))
     assert "by channel:" not in roi.format_summary(conn)
+
+
+# --- the gate channel, misses and gate outcomes ------------------------------
+
+_GATE = ("PreToolUse:Edit hook error: [python -m memguard hook pre-tool-use]: "
+         "<memguard-gate>Edit to a.py held back once:\n"
+         "- #9 [failure] how to cache -> deadlocks\n</memguard-gate>")
+
+
+def _edit_use(use_id, file_path, new="x"):
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": use_id, "name": "Edit",
+         "input": {"file_path": file_path, "old_string": "a", "new_string": new}}]}})
+
+
+def _result(use_id, text, is_error=False):
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": use_id, "content": text,
+         "is_error": is_error}]}})
+
+
+def _search_use(use_id, **args):
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": use_id, "name": "mcp__memguard__memory_query",
+         "input": args}]}})
+
+
+def _prompt(text):
+    return json.dumps({"type": "user", "message": {"content": text}})
+
+
+def test_gate_refusal_is_counted_from_the_refused_tools_error_result():
+    lines = [_edit_use("t1", "a.py"), _result("t1", _GATE, is_error=True)]
+    out = roi.parse_transcript(lines, _resolver({}))
+    assert out[("project", 9)]["by_channel"] == {"gate": {
+        "injected": 1, "tokens": out[("project", 9)]["tokens"]}}
+
+
+def test_a_printed_gate_block_is_an_echo_not_a_delivery():
+    """Same text, wrong origin: a command's output, not a hook refusal."""
+    printed = _GATE.split(": ", 2)[2]
+    lines = [_result("t1", printed), _result("t2", _GATE, is_error=False)]
+    assert roi.parse_transcript(lines, _resolver({})) == {}
+
+
+def test_misses_lists_empty_searches_and_undelivered_fetches():
+    lines = [_prompt("why does the pool deadlock?"),
+             _attachment("- #5 [bugfix] delivered already"),
+             _search_use("s1", query="pool deadlock WAL"),
+             _result("s1", "No matching memories."),
+             _search_use("s2", query="jwt auth"),
+             _result("s2", "- [decision] (#3) auth uses JWT"),
+             _search_use("s3", id=5),
+             _search_use("s4", id=8)]
+    assert roi.misses(lines) == [
+        {"kind": "empty", "query": "pool deadlock WAL", "prompt": "why does the pool deadlock?"},
+        {"kind": "fetch", "scope": "project", "memory_id": 8,
+         "prompt": "why does the pool deadlock?"}]
+
+
+def test_gate_outcomes_tell_a_repeated_edit_from_a_revised_or_dropped_one():
+    lines = [_edit_use("t1", "a.py"), _result("t1", _GATE, is_error=True),
+             _edit_use("t2", "a.py"),                       # the same edit again
+             _edit_use("t3", "b.py"), _result("t3", _GATE, is_error=True),
+             _edit_use("t4", "b.py", new="something else"),  # a different one
+             _edit_use("t5", "c.py"), _result("t5", _GATE, is_error=True)]
+    assert [(g["file"], g["outcome"]) for g in roi.gate_outcomes(lines)] == [
+        ("a.py", "repeated"), ("b.py", "revised"), ("c.py", "abandoned")]
+    assert roi.gate_outcomes(lines)[0]["memory_ids"] == [9]
+
+
+def test_cli_roi_misses_reads_the_transcripts(root, conn, fake_home):
+    from click.testing import CliRunner
+
+    from memguard.cli import cli
+    tdir = roi.transcript_dir(root)
+    tdir.mkdir(parents=True)
+    (tdir / "s.jsonl").write_text("\n".join([
+        _search_use("s1", query="pool deadlock WAL"), _result("s1", "No matching memories."),
+        _edit_use("t1", "a.py"), _result("t1", _GATE, is_error=True)]), encoding="utf-8")
+    r = CliRunner().invoke(cli, ["roi", "--misses"])
+    assert r.exit_code == 0
+    assert "found nothing: 1" in r.output and "pool deadlock WAL" in r.output
+    assert "gate refusals: 1" in r.output and "abandoned" in r.output
+
+
+def test_a_sibling_edit_from_the_same_batch_does_not_hide_the_repeat():
+    lines = [_edit_use("t1", "a.py"), _result("t1", _GATE, is_error=True),
+             _edit_use("t2", "a.py", new="the other edit of that batch"),
+             _edit_use("t3", "a.py")]
+    assert [g["outcome"] for g in roi.gate_outcomes(lines)] == ["repeated"]
+
+
+def test_a_memory_the_gate_pointed_at_is_not_a_missed_delivery():
+    lines = [_edit_use("t1", "a.py"), _result("t1", _GATE, is_error=True),
+             _search_use("s1", id=9)]
+    assert roi.misses(lines) == []

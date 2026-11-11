@@ -59,7 +59,7 @@ proszenia przez dewelopera.
 |---|---|---|
 | `SessionStart` | start sesji / po `/clear` | wstrzykuje blok handoff+pytania + mikro-indeks pamięci (~250 tok.); po drodze przyrostowy skan ROI transkryptów (co wstrzyknięto vs użyto) |
 | `UserPromptSubmit` | każdy prompt | automatyczny recall: wektorowo z progiem pewności (`recall.min_score`, poniżej — cisza), wstrzykuje wskaźniki `-> memory_get(id)` zamiast pełnej treści, dedup per sesja; bez embeddingów spada do lokalnego FTS (**$0**) |
-| `PreToolUse` | przed każdym narzędziem | egzekwuje reguły blokujące (edycje, komendy) |
+| `PreToolUse` | przed każdym narzędziem | egzekwuje reguły blokujące (edycje, komendy); bramka déjà-vu: wpis `failure` zakotwiczony do pliku wstrzymuje pierwszą edycję tego pliku w sesji i podaje swoją treść, ponowiona edycja przechodzi |
 | `PostToolUse` | po edycji | uruchamia komendy (np. formatter) |
 | `Stop` | gdy agent chce skończyć | `require_before_stop` + eksperymentalna weryfikacja deklaracji |
 | `PreCompact` | tuż przed kompakcją kontekstu | snapshot stanu pracy (ostatnie zadanie + edytowane pliki) do handoffu; nigdy nie nadpisuje handoffu zaktualizowanego w tej sesji |
@@ -106,8 +106,28 @@ Pamięć nie jest płaską stertą, która puchnie w nieskończoność:
 - **Linki** — `[[#12]]` w treści wpisu → `memory_context` dociąga sąsiada 1-hop
   w ramach budżetu tokenów.
 
-Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `pattern` ·
-`preference`.
+Typy wspomnień: `architecture` · `decision` · `convention` · `bugfix` · `failure` ·
+`pattern` · `preference`.
+
+### Higiena zapisu
+
+- **Sekrety** — klucze API, tokeny, hasła i klucze prywatne są zastępowane znacznikiem
+  `[REDACTED:rodzaj]` zanim wpis trafi do bazy (`hygiene.redact_secrets`).
+- **Etykieta „unverified"** — wpis zapisany w sesji, która wcześniej czytała treści
+  zewnętrzne (WebFetch, WebSearch, obce serwery MCP), dostaje etykietę
+  `[unverified, saved after …]` widoczną wszędzie, gdzie wpis jest pokazywany. To
+  etykieta, nie kwarantanna: wpis nadal wraca w recallu. Zdejmuje ją człowiek:
+  `memguard annotate N --trust`.
+
+### Pamięć zespołowa przez git
+
+`memguard export` zapisuje pamięć projektu do `.memguard/shared.jsonl` (jeden wpis na
+linię, klucz = hash treści, sekrety zredagowane) i dopisuje do `.gitattributes`
+`merge=union`, więc równoległe eksporty scalają się bez konfliktów. Plik commitujesz
+jak kod — i tak samo go recenzujesz w PR. U pozostałych osób SessionStart importuje
+go automatycznie, gdy się zmienił (`share.auto_import`); ręcznie: `memguard import`.
+Wypieranie przenosi się po kluczu, więc wpis zastąpiony u jednej osoby znika z recallu
+u wszystkich.
 
 ---
 
@@ -212,6 +232,10 @@ w których agent po prostu **milcząco działa bez pamięci**.
 narzędzia), co realnie wraca (recall vs martwe wpisy), które reguły biją; z
 danymi ROI także co zostało wstrzyknięte a nigdy nieużyte (`memguard roi`).
 
+**`memguard roi --misses`** — gdzie agent musiał szukać sam: ręczne wyszukiwania bez
+wyników, wpisy pobrane po id, których żaden kanał nie dostarczył, oraz co stało się po
+każdej odmowie bramki déjà-vu (edycja powtórzona bez zmian, zmieniona, porzucona).
+
 **`memguard bench`** — mierzy **jakość recallu**. Sonda YAML seeduje pamięci i zadaje
 pytania z oczekiwanymi trafieniami; bench liczy hit-rate i MRR na jednorazowej bazie
 (nie rusza Twojej pamięci). `--min-hit-rate 0.8` bramkuje CI — regresja recallu
@@ -233,8 +257,9 @@ która twierdzi „zapisałem do pamięci", choć w tej turze nie padło żadne 
    `memguard handoff --next "…"`. Po `/clear` nowa sesja wie, co dalej. Otwarte
    pytanie o architekturę wisi w każdym raporcie, aż podejmiesz decyzję.
 3. **Zespół + wiele narzędzi.** Deweloper A używa Claude Code, B używa Cline. Decyzja
-   zapisana przez jedno narzędzie jest natychmiast widoczna dla drugiego (config
-   commitowany; baza per-maszyna, konwencje wspólne).
+   zapisana przez jedno narzędzie jest natychmiast widoczna dla drugiego na tej samej
+   maszynie; między maszynami pamięć przenosi `memguard export` + git
+   (`.memguard/shared.jsonl`), a baza zostaje lokalna.
 4. **Ochrona przed samostrzałem agenta.** `protect-secrets` + `no-dangerous-commands`
    włączone od startu — agent fizycznie nie zedytuje `.env` ani nie zrobi
    `git push --force`. Włącz `protect_tests`, żeby nie przepisywał testów „pod swoją

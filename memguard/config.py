@@ -71,6 +71,10 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "budget_tokens": 300,
         "limit": 2,
+        # PreToolUse: a `failure` memory anchored to the file refuses the
+        # first edit of it per session, so the dead end is read before the
+        # change exists rather than after.
+        "pre_edit_failures": True,
     },
     "session_start": {
         # SessionStart hook: micro-index instead of injecting everything.
@@ -149,6 +153,18 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "detail_chars": 200,   # truncate the logged path/command to this
         "retention_days": 30,  # `memguard gc` prunes older rows; 0 = keep all
+    },
+    "hygiene": {
+        # Replace credentials in a memory before it is written.
+        "redact_secrets": True,
+        # Label memories saved in a session that had read external content
+        # (web, other MCP servers); `memguard annotate N --trust` clears it.
+        "taint": True,
+    },
+    "share": {
+        # Team memory through git: `memguard export` writes
+        # .memguard/shared.jsonl; SessionStart imports it when it changed.
+        "auto_import": True,
     },
     "capture": {
         # Passive extraction (`memguard review --scan`): a safety net for an
