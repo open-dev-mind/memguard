@@ -196,7 +196,7 @@ nadpisuje Twoich ustawień):
 | `.memguard/config.yaml` | tworzy z bezpiecznymi domyślnymi (nie rusza istniejącego) |
 | `.memguard/rules.yaml` | tworzy z sensownym startem (nie rusza istniejącego) |
 | `.mcp.json` | dokłada serwer `memguard` obok Twoich (Claude Code czyta ten plik) |
-| `.claude/settings.json` | dokłada 6 hooków (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) obok Twoich |
+| `.claude/settings.json` | dokłada 7 hooków (`SessionStart`, `SubagentStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `PreCompact`) obok Twoich |
 | `.gemini/settings.json` | dokłada serwer `memguard` obok Twoich (Gemini CLI czyta ten plik) |
 | `.kimi-code/mcp.json` | dokłada serwer `memguard` obok Twoich (Kimi Code czyta ten plik) |
 | Globalne ustawienia Cline | dokłada serwer `memguard` do `cline_mcp_settings.json` (tylko gdy Cline jest zainstalowany; plik jest per-użytkownik, poza projektem) |
@@ -661,7 +661,7 @@ Wszystko testowane na Windows 11 + PowerShell. Gdy `memguard` nie jest w PATH,
 
 ```powershell
 pip install -e ".[dev]"
-python -m pytest -q     # 629 testów, w pełni offline, bez kluczy
+python -m pytest -q     # 639 testów, w pełni offline, bez kluczy
 python -m ruff check .
 ```
 
@@ -671,6 +671,39 @@ seam `_http_post_json` (testy podmieniają — zero sieci w testach).
 ---
 
 ## Historia wersji
+
+### 0.12.0 — 2026-11-11
+Zawężenie bramki déjà-vu do dotkniętego symbolu, bezpiecznik powtarzanych blokad,
+kontekst startowy subagentów, lokalny provider GGUF i audyt obcych serwerów MCP.
+
+- **Bramka `failure_gate` zawężona dla `grep:<regex>`**: gdy kotwica wpisu
+  `failure` ma postać `grep:<wzorzec>`, twarda bramka w `PreToolUse` zatrzymuje
+  edycję tylko wtedy, gdy sam edytowany fragment (`new_string`/`old_string`/`content`)
+  pasuje do wzorca; edycje innych funkcji w tym samym pliku przechodzą bez
+  wstrzymywania i dostają jedynie miękkie przypomnienie w `PostToolUse`.
+- **Circuit breaker w `PreToolUse` (`memguard-circuit-breaker`)**: po
+  `evidence.circuit_breaker_threshold` (domyślnie 3) kolejnych blokadach reguły
+  na tej samej parze `(tool, target)` w `action_log` komunikat blokady eskaluje,
+  nakazując przerwanie ponawiania identycznego wywołania; pierwsze dozwolone
+  wywołanie zeruje licznik.
+- **Kontekst startowy dla subagentów (`SubagentStart`)**: siódmy hook w
+  `.claude/settings.json` (`hooks.subagent_index`) wstrzykuje świeżo powołanemu
+  subagentowi cel z `handoff` oraz najważniejsze aktywne wskaźniki `convention`
+  i `failure` (do 200 tokenów), nie przesuwając `session_watermark` sesji głównej.
+- **Lokalny provider GGUF (`local/<ścieżka-lub-ENV>`)**: `llm.consult_one`
+  obsługuje lokalne modele przez opcjonalny `llama-cpp-python` (pod `consult` i
+  `memguard contrast --judge`), utrzymując załadowany model w pamięci procesu pod
+  blokadą wątkową (`MEMGUARD_LOCAL_N_CTX`).
+- **Audyt obcych serwerów MCP w `doctor`**: kontrola `foreign mcp` skanuje
+  zewnętrzne wpisy `mcpServers` w `.mcp.json`, `.gemini/settings.json` i
+  `.kimi-code/mcp.json` pod kątem jawnie wpisanych sekretów w `env`/`args` oraz
+  nieprzypiętych wersji pakietów w wywołaniach `npx`/`uvx`.
+- **Migracja matcherów Kimi i higiena `action_log`/`report`**: `doctor` i
+  `doctor --fix` wykrywają i naprawiają zawężone matchery w
+  `~/.kimi-code/config.toml`; `reembed` dostał `--scope [project|user|both]`;
+  puste sondy `doctor` nie zaśmiecają już `action_log` jako `?`; reguła
+  `memguard-self-protection` jest oznaczana w `report` jako `(built-in)`;
+  `rules redteam` sprawdza również 3 próby redakcji sekretów (`write_hygiene`).
 
 ### 0.11.0 — 2026-11-11
 Wiedza negatywna, która dociera przed błędem; pomiar tego, co pamięć i reguły
