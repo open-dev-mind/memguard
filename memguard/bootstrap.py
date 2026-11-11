@@ -359,6 +359,7 @@ HOOK_DEFS: dict[str, dict] = {
                     "hooks": [{"type": "command", "command": _HOOK_CMD + "post-tool-use"}]},
     "Stop": {"hooks": [{"type": "command", "command": _HOOK_CMD + "stop"}]},
     "SessionStart": {"hooks": [{"type": "command", "command": _HOOK_CMD + "session-start"}]},
+    "SubagentStart": {"hooks": [{"type": "command", "command": _HOOK_CMD + "subagent-start"}]},
     "UserPromptSubmit": {"hooks": [{"type": "command",
                                     "command": _HOOK_CMD + "user-prompt-submit"}]},
     "PreCompact": {"hooks": [{"type": "command", "command": _HOOK_CMD + "pre-compact"}]},

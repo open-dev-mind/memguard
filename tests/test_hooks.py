@@ -783,6 +783,40 @@ def test_empty_tool_name_probe_is_not_logged(root, conn):
     assert _actions(conn) == []
 
 
+def test_circuit_breaker_escalates_on_consecutive_blocks_and_resets_on_allow(root, conn):
+    rules.rules_path(root).write_text(
+        "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",
+        encoding="utf-8")
+    blocked_call = {"tool_name": "Edit", "cwd": str(root),
+                    "tool_input": {"file_path": str(root / ".env")}}
+    assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", blocked_call)[2]
+    assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", blocked_call)[2]
+    code, _out, err3 = handle_hook("pre-tool-use", blocked_call)
+    assert code == 2 and "[CIRCUIT BREAKER] Blocked 3 times in a row" in err3
+
+    # an allowed call in between resets the consecutive streak
+    handle_hook("pre-tool-use", {"tool_name": "Bash", "cwd": str(root),
+                                 "tool_input": {"command": "git status"}})
+    assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", blocked_call)[2]
+
+
+def test_subagent_start_injects_goal_and_conventions_without_moving_watermark(root, conn, cfg):
+    from memguard import worklog
+
+    worklog.set_handoff(conn, goal="migrate auth to JWT")
+    memory.add_memory(conn, "always use snake_case in python", "convention",
+                      cfg=cfg, embed=False)
+    memory.add_memory(conn, "pool_size > 1 deadlocks under WAL", "failure",
+                      cfg=cfg, embed=False, intent="how to configure pool")
+    code, out, err = handle_hook("subagent-start", {"cwd": str(root)})
+    assert code == 0 and err == ""
+    assert "<memguard>Subagent context" in out
+    assert "migrate auth to JWT" in out
+    assert "snake_case" in out and "deadlocks under WAL" in out
+    # parent session's watermark must stay untouched
+    assert worklog.get_watermark(conn, "default") is None
+
+
 def test_broken_trail_never_turns_block_into_allow(root, monkeypatch):
     rules.rules_path(root).write_text(
         "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",

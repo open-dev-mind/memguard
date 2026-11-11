@@ -52,6 +52,22 @@ def record_action(conn: sqlite3.Connection, tool: str, decision: str, *,
     conn.commit()
 
 
+def consecutive_blocks(conn: sqlite3.Connection, tool: str,
+                       target: Optional[str], limit: int = 10) -> int:
+    """How many of the newest guarded calls in action_log are consecutive
+    `block` verdicts on the same (tool, target)."""
+    rows = conn.execute(
+        "SELECT tool, decision, target FROM action_log ORDER BY id DESC LIMIT ?",
+        (limit,)).fetchall()
+    streak = 0
+    for r in rows:
+        if r["decision"] == "block" and r["tool"] == tool and r["target"] == target:
+            streak += 1
+        else:
+            break
+    return streak
+
+
 def prune_actions(conn: sqlite3.Connection, days: int) -> int:
     """Drop action_log rows older than *days* (0 keeps everything)."""
     if days <= 0:
@@ -177,18 +193,25 @@ def _rules_section(conn, root: Optional[Path]) -> list[str]:
         return ["Rules: none configured"]
     lines = ["Rules:"]
     self_id = rules_mod.SELF_PROTECT_RULE_ID
+    cb_id = rules_mod.CIRCUIT_BREAKER_RULE_ID
     if loaded or self_id in total_by_rule:
         self_on = not bool((load_config(root).get("rules") or {}).get("allow_self_edit", False))
         self_state = "on " if self_on else "off"
         self_n = total_by_rule.get(self_id, 0)
         self_fired = f"{self_n} firing(s)" if self_n else "never fired"
         lines.append(f"  [{self_state}] {self_id:<22} {'(built-in)':<20} {self_fired}")
+    if cb_id in total_by_rule:
+        cb_on = int((load_config(root).get("evidence") or {}).get(
+            "circuit_breaker_threshold", 3)) > 0
+        cb_state = "on " if cb_on else "off"
+        lines.append(f"  [{cb_state}] {cb_id:<22} {'(built-in)':<20} "
+                     f"{total_by_rule[cb_id]} firing(s)")
     for r in loaded:
         state = "on " if r.enabled else "off"
         n = total_by_rule.get(r.id, 0)
         fired = f"{n} firing(s)" if n else "never fired"
         lines.append(f"  [{state}] {r.id:<22} {r.type:<20} {fired}")
-    known = {r.id for r in loaded} | {self_id}
+    known = {r.id for r in loaded} | {self_id, cb_id}
     orphan = {rid: n for rid, n in total_by_rule.items() if rid not in known}
     for rid, n in sorted(orphan.items(), key=lambda kv: -kv[1]):
         lines.append(f"  [gone] {rid:<22} {'(removed rule)':<20} {n} firing(s)")

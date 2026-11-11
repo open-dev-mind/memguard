@@ -39,7 +39,7 @@ from memguard.rules import _rel_posix  # one definition of "path relative to the
 from memguard.tokens import count_tokens
 
 EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
-          "user-prompt-submit", "pre-compact")
+          "subagent-start", "user-prompt-submit", "pre-compact")
 
 # Heartbeat only these — they already touch the DB on every call regardless
 # (session/prompt/stop/compact handlers all open a connection), so recording
@@ -47,7 +47,8 @@ EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
 # the reason has narrowed: since the evidence trail (action_log) that path is
 # no longer DB-free, so the argument is now redundancy, not latency — a
 # heartbeat row would restate what action_log already proves on every call.
-_HEARTBEAT_EVENTS = {"session-start", "user-prompt-submit", "stop", "pre-compact"}
+_HEARTBEAT_EVENTS = {"session-start", "subagent-start", "user-prompt-submit",
+                     "stop", "pre-compact"}
 
 
 def _root_for(payload: dict) -> Optional[Path]:
@@ -83,17 +84,16 @@ def _record_rule_fires(root: Optional[Path], reasons: list[str], kind: str) -> N
 
 
 def _record_action(root: Optional[Path], payload: dict, decision: str,
-                   reason: Optional[str], cfg: dict) -> None:
+                   reason: Optional[str], cfg: dict) -> int:
     """Evidence trail for one guarded tool call. Guarded like `_record_rule_fires`:
     the verdict is already made when this runs, and a failed log must never
-    change it. This is the one write on the pre-tool-use path — see the
-    action_log comment in db.py for why it is worth its latency."""
+    change it. Returns consecutive `block` count on the same (tool, target)."""
     tool = payload.get("tool_name") or ""
     if not tool:
-        return  # synthetic probe (e.g. doctor._check_hook_latency `{}`)
+        return 0  # synthetic probe (e.g. doctor._check_hook_latency `{}`)
     evidence = cfg.get("evidence") or {}
     if not evidence.get("enabled", True):
-        return
+        return 0
     try:
         limit = int(evidence.get("detail_chars", 200))
         target = report.action_target(payload.get("tool_input") or {}, limit)
@@ -102,10 +102,13 @@ def _record_action(root: Optional[Path], payload: dict, decision: str,
             report.record_action(conn, tool, decision,
                                  rule_id=rules.rule_id_of(reason) if reason else None,
                                  target=target)
+            if decision == "block":
+                return report.consecutive_blocks(conn, tool, target)
+            return 0
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 - the trail must not affect enforcement
-        pass
+        return 0
 
 
 def _record_heartbeat(root: Optional[Path], event: str, client: Optional[str]) -> None:
@@ -893,6 +896,54 @@ def _kimi_first_prompt_block(root: Optional[Path], payload: dict) -> str:
         conn.close()
 
 
+def subagent_index(root: Optional[Path], payload: dict) -> str:
+    """Compact context for a freshly spawned subagent (SubagentStart).
+
+    Subagents start with an empty context and never see the parent session's
+    SessionStart or UserPromptSubmit injections. They get the current handoff
+    goal plus active `convention` and `failure` pointers (~200 tokens max),
+    and never advance `session_watermark` so the parent session's delta stays
+    intact.
+    """
+    cfg = load_config(root)
+    if not cfg["session_start"].get("enabled", True):
+        return ""
+    try:
+        conn = _connect(root)
+    except FileNotFoundError:
+        return ""
+    try:
+        st = memory.stats(conn)
+        ho = worklog.get_handoff(conn)
+        goal = (ho["goal"] or "").strip() if ho else ""
+        if not st["total"] and not goal:
+            return ""
+        budget = min(int(cfg["session_start"].get("budget_tokens", 250)), 200)
+        lines = [f"<memguard>Subagent context ({st['total']} project memories; "
+                 "query with `memory_query` before assuming):"]
+        if goal:
+            lines.append(f"Goal: {' '.join(goal.split())[:140]}")
+        used = sum(count_tokens(ln) for ln in lines)
+        rows = conn.execute(
+            f"SELECT id, type, content, intent, tainted FROM memories "
+            f"WHERE {memory._ACTIVE} AND type IN ('convention', 'failure') "
+            "ORDER BY CASE WHEN type = 'convention' THEN 0 ELSE 1 END, "
+            "access_count DESC, id DESC LIMIT 5").fetchall()
+        for r in rows:
+            row = dict(r)
+            row["scope"] = "project"
+            line = _recall_line(row, "pointer")
+            t = count_tokens(line)
+            if used + t > budget:
+                break
+            lines.append(line)
+            used += t
+        lines.append("</memguard>")
+        return "\n".join(lines)
+    finally:
+        conn.close()
+
+
 def handle_hook(event: str, payload: dict,
                 client: Optional[str] = None) -> tuple[int, str, str]:
     """Pure dispatcher: returns (exit_code, stdout, stderr). Fail-open."""
@@ -907,8 +958,15 @@ def handle_hook(event: str, payload: dict,
                                               allow_self_edit=allow_self)
             if reason:
                 _record_rule_fires(root, [reason], "block")
-                _record_action(root, payload, "block", reason, cfg)
-                return (2, "", f"MemGuard blocked this: {reason}")
+                streak = _record_action(root, payload, "block", reason, cfg)
+                cb = int((cfg.get("evidence") or {}).get("circuit_breaker_threshold", 3))
+                msg = f"MemGuard blocked this: {reason}"
+                if cb > 0 and streak >= cb:
+                    _record_fired_ids(root, [rules.CIRCUIT_BREAKER_RULE_ID], "block")
+                    msg += (f"\n[CIRCUIT BREAKER] Blocked {streak} times in a row on this "
+                            "target - stop retrying the same call, check memory_query or "
+                            "ask the user.")
+                return (2, "", msg)
             try:
                 gate = failure_gate(root, payload)
             except Exception:  # noqa: BLE001 - a memory lookup must not block an edit
@@ -952,6 +1010,8 @@ def handle_hook(event: str, payload: dict,
             parts = [worklog_index(root, payload, client=client),
                      session_index(root, payload, client=client)]
             return (0, "\n".join(p for p in parts if p), "")
+        if event == "subagent-start":
+            return (0, subagent_index(root, payload), "")
         if event == "user-prompt-submit":
             parts = [_kimi_first_prompt_block(root, payload) if client == "kimi" else "",
                      recall_block(root, payload), clear_nudge(root, payload)]

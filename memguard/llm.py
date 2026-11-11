@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -259,12 +260,17 @@ def list_models(cfg: dict, *, refresh: bool = False) -> list[dict]:
     return rows
 
 
+ALL_PROVIDERS = (*PROVIDERS, "local")
+_LOCAL_LOCK = threading.Lock()
+_LOCAL_CACHE: dict[str, object] = {}
+
+
 def parse_panel_entry(entry: str) -> tuple[str, str]:
     """Split 'provider/model-id' (model ids may contain '/' themselves)."""
     provider, sep, model = entry.partition("/")
-    if not sep or not model or provider not in PROVIDERS:
+    if not sep or not model or provider not in ALL_PROVIDERS:
         raise LLMError(f"invalid panel entry '{entry}' — expected provider/model-id "
-                       f"with provider one of: {', '.join(PROVIDERS)}")
+                       f"with provider one of: {', '.join(ALL_PROVIDERS)}")
     return provider, model
 
 
@@ -272,7 +278,48 @@ def _slug(entry: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", entry)
 
 
+def _load_local_model(spec: str):
+    """Load a GGUF model via llama-cpp-python (`path.gguf` or `repo_id:glob`)."""
+    try:
+        from llama_cpp import Llama  # type: ignore[import-not-found]  # noqa: PLC0415
+    except ImportError as exc:
+        raise LLMError("local provider requires llama-cpp-python "
+                       "(pip install llama-cpp-python)") from exc
+    p = Path(spec).expanduser()
+    if ":" in spec and not p.exists():
+        repo_id, filename = spec.split(":", 1)
+        return Llama.from_pretrained(repo_id=repo_id, filename=filename,
+                                     n_ctx=4096, verbose=False)
+    if not p.exists():
+        raise LLMError(f"local GGUF model not found: {p}")
+    return Llama(model_path=str(p), n_ctx=4096, verbose=False)
+
+
+def _consult_local(model: str, content: str, ccfg: dict) -> str:
+    """Run local GGUF inference (e.g. basal-omni mini judge in `contrast`)."""
+    with _LOCAL_LOCK:
+        inst = _LOCAL_CACHE.get(model)
+        if inst is None:
+            inst = _load_local_model(model)
+            _LOCAL_CACHE[model] = inst
+        resp = inst.create_chat_completion(
+            messages=[{"role": "system", "content": ccfg.get("system") or _CONSULT_SYSTEM},
+                      {"role": "user", "content": content}],
+            temperature=float(ccfg.get("temperature", 0.0)),
+            max_tokens=int(ccfg.get("max_tokens", 1500)),
+        )
+    try:
+        text = resp["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError(f"unexpected local completion response: {exc}") from exc
+    if not text or not str(text).strip():
+        raise LLMError("empty completion")
+    return str(text).strip()
+
+
 def _consult_one(provider: str, model: str, content: str, ccfg: dict) -> str:
+    if provider == "local":
+        return _consult_local(model, content, ccfg)
     url, env_var = PROVIDERS[provider]
     key = os.environ.get(env_var)
     if not key:

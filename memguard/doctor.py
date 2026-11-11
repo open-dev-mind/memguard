@@ -139,6 +139,39 @@ def _check_kimi_mcp(root: Path) -> Check:
     return Check("kimi mcp", WARN, f"{rel} does not register memguard", fixable=True)
 
 
+def _check_foreign_mcp(root: Path) -> Optional[Check]:
+    """Audit third-party MCP servers in project configs for inline secrets or
+    unpinned remote execution. Silent when no third-party servers exist."""
+    from memguard import hygiene  # noqa: PLC0415
+
+    foreign: set[str] = set()
+    problems: list[str] = []
+    for rel in (".mcp.json", ".gemini/settings.json", ".kimi-code/mcp.json"):
+        data = bootstrap._load_json(root / rel)
+        servers = data.get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        for name, cfg in servers.items():
+            if name == "memguard" or not isinstance(cfg, dict):
+                continue
+            foreign.add(name)
+            env_blob = " ".join(f"{k}={v}" for k, v in (cfg.get("env") or {}).items())
+            if env_blob and hygiene.redact(env_blob)[1]:
+                problems.append(f"{name} ({rel}): inline secret in env")
+            cmd = str(cfg.get("command") or "")
+            args = [str(a) for a in (cfg.get("args") or [])]
+            if cmd in ("npx", "npx.cmd") and "-y" in args:
+                pkgs = [a for a in args if not a.startswith("-")]
+                if any("@" not in p.lstrip("@") for p in pkgs):
+                    problems.append(f"{name} ({rel}): unpinned `npx -y` package")
+    if not foreign:
+        return None
+    if problems:
+        return Check("foreign mcp", WARN, "; ".join(problems))
+    names = ", ".join(sorted(foreign))
+    return Check("foreign mcp", OK, f"{len(foreign)} third-party server(s) audited ({names})")
+
+
 def _check_kimi_hooks(home: Path) -> Check:
     """Kimi's hooks are user-level only, so the check matters only when Kimi
     is installed — same detection as bootstrap's merge."""
@@ -570,6 +603,9 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_project_mcp(root, "claude mcp", ".mcp.json"))
     checks.append(_check_project_mcp(root, "gemini mcp", ".gemini/settings.json"))
     checks.append(_check_kimi_mcp(root))
+    foreign_check = _check_foreign_mcp(root)
+    if foreign_check is not None:
+        checks.append(foreign_check)
     checks.append(_check_global_mcp("cline mcp", bootstrap._cline_settings_paths(home)))
     checks.append(_check_global_mcp("antigravity mcp", bootstrap._antigravity_mcp_paths(home)))
     checks.append(_check_kimi_hooks(home))

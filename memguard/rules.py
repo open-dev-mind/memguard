@@ -181,6 +181,7 @@ def _protect_tests_reason(rule: Rule, tool: str, tin: dict, fp: str, cwd: str) -
 
 
 SELF_PROTECT_RULE_ID = "memguard-self-protection"
+CIRCUIT_BREAKER_RULE_ID = "memguard-circuit-breaker"
 
 
 def _self_protection_reason(fp: str, root: Path) -> Optional[str]:

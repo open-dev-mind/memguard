@@ -368,3 +368,23 @@ def test_mcp_version_drift_is_reported(root, conn):
 
 def test_mcp_version_check_is_silent_before_any_handshake(root, conn):
     assert doctor._check_mcp_version(conn) is None
+
+
+def test_foreign_mcp_warns_on_inline_secret_and_unpinned_npx(root, tmp_path):
+    r, home = _wired(root)
+    assert doctor._check_foreign_mcp(r) is None  # silent when only memguard is present
+    (r / ".mcp.json").write_text(json.dumps({"mcpServers": {
+        "memguard": {"command": "python", "args": ["-m", "memguard", "serve"]},
+        "leaky": {"command": "npx", "args": ["-y", "some-mcp-pkg"],
+                  "env": {"API_KEY": "nvapi-abc123def456ghi789jkl012mno345"}},
+    }}), encoding="utf-8")
+    check = doctor._check_foreign_mcp(r)
+    assert check is not None and check.status == doctor.WARN
+    assert "inline secret" in check.detail and "unpinned `npx -y`" in check.detail
+
+    (r / ".mcp.json").write_text(json.dumps({"mcpServers": {
+        "memguard": {"command": "python", "args": ["-m", "memguard", "serve"]},
+        "pinned": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-fs@1.0.0"]},
+    }}), encoding="utf-8")
+    ok_check = doctor._check_foreign_mcp(r)
+    assert ok_check is not None and ok_check.status == doctor.OK

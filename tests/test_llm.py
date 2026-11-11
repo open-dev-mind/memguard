@@ -376,3 +376,23 @@ def test_list_models_both_down_raises(monkeypatch):
                             llm.LLMError("nim down")))
     with pytest.raises(llm.LLMError, match=r"openrouter.*nvidia"):
         llm.list_models(_cfg())
+
+
+def test_local_provider_caches_model_and_returns_completion(tmp_path, monkeypatch):
+    loads = []
+
+    class _FakeLlama:
+        def create_chat_completion(self, messages, temperature, max_tokens):
+            return {"choices": [{"message": {"content": '{"applies": 2}'}}]}
+
+    def fake_load(spec):
+        loads.append(spec)
+        return _FakeLlama()
+
+    monkeypatch.setattr(llm, "_LOCAL_CACHE", {})
+    monkeypatch.setattr(llm, "_load_local_model", fake_load)
+    assert llm.parse_panel_entry("local/basal-omni-mini.gguf") == ("local", "basal-omni-mini.gguf")
+    out1 = llm._consult_one("local", "basal-omni-mini.gguf", "q1", {})
+    out2 = llm._consult_one("local", "basal-omni-mini.gguf", "q2", {})
+    assert out1 == '{"applies": 2}' and out2 == '{"applies": 2}'
+    assert loads == ["basal-omni-mini.gguf"]  # loaded once, reused across calls

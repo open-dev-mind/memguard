@@ -153,6 +153,7 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "detail_chars": 200,   # truncate the logged path/command to this
         "retention_days": 30,  # `memguard gc` prunes older rows; 0 = keep all
+        "circuit_breaker_threshold": 3,  # consecutive blocks on same target; 0 = off
     },
     "hygiene": {
         # Replace credentials in a memory before it is written.

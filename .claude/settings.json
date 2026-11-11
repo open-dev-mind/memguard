@@ -61,6 +61,16 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\kamil\\AppData\\Local\\Programs\\Python\\Python314\\python.exe\" -m memguard hook subagent-start"
+          }
+        ]
+      }
     ]
   }
 }
