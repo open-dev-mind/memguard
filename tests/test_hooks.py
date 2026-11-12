@@ -834,6 +834,41 @@ def test_subagent_start_injects_goal_and_conventions_without_moving_watermark(ro
     assert worklog.get_watermark(conn, "default") is None
 
 
+def test_subagent_start_inlines_whole_conventions_that_fit(root, conn, cfg):
+    from memguard import worklog
+
+    worklog.set_handoff(conn, goal="word " * 80)
+    rule = "bump the version in pyproject.toml and " + "also " * 30 + "in __init__.py"
+    essay = "essay " * 400 + "END-OF-ESSAY"
+    lesson = "pool_size > 1 deadlocks under WAL " * 10 + "END-OF-LESSON"
+    assert len(rule) > hooks_mod._INLINE_MAX_CHARS
+    memory.add_memory(conn, rule, "convention", cfg=cfg, embed=False)
+    memory.add_memory(conn, essay, "convention", cfg=cfg, embed=False)
+    memory.add_memory(conn, lesson, "failure", cfg=cfg, embed=False,
+                      intent="how to configure pool")
+    ctx = hooks_mod.subagent_index(root, {})
+    # a subagent may have no memory_query to follow a pointer with, so the
+    # rule itself has to be in the block
+    assert rule in ctx
+    assert "END-OF-ESSAY" not in ctx and "END-OF-LESSON" not in ctx
+    assert ctx.count("-> memory_query(") == 2
+    goal_line = next(ln for ln in ctx.splitlines() if ln.startswith("Goal: "))
+    assert goal_line.endswith("word...") and len(goal_line) <= 210
+    assert hooks_mod.count_tokens(ctx) <= 600 + 10
+
+
+def test_subagent_start_keeps_failures_when_conventions_fill_the_budget(root, conn, cfg):
+    for i in range(8):
+        memory.add_memory(conn, f"rule {i}: " + "always do the thing this way " * 12,
+                          "convention", cfg=cfg, embed=False)
+    memory.add_memory(conn, "pool_size > 1 deadlocks under WAL", "failure",
+                      cfg=cfg, embed=False, intent="how to configure pool")
+    ctx = hooks_mod.subagent_index(root, {})
+    assert "deadlocks under WAL" in ctx
+    assert ctx.index("[convention]") < ctx.index("[failure]")
+    assert hooks_mod.count_tokens(ctx) <= 600 + 10
+
+
 def test_broken_trail_never_turns_block_into_allow(root, monkeypatch):
     rules.rules_path(root).write_text(
         "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n",

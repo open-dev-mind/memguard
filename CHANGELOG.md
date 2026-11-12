@@ -6,6 +6,13 @@ Poprawki po przeglądzie 0.12.0.
 - **`SubagentStart` faktycznie dociera do subagenta**: blok jedzie jako JSON
   `hookSpecificOutput.additionalContext`; zwykły stdout z tego zdarzenia Claude
   Code modelowi nie pokazuje, więc w 0.12.0 funkcja była martwa.
+- **Blok `SubagentStart` niesie całe konwencje**: konwencja mieszcząca się w
+  połowie budżetu wchodzi w pełnej treści (subagent bez narzędzi MCP nie ma jak
+  rozwinąć wskaźnika), reszta zostaje wskaźnikami. Dwa najczęściej używane
+  wpisy `failure` mają zarezerwowane miejsce, więc konwencje ich nie wypychają.
+  Budżet ma własny klucz `session_start.subagent_budget_tokens` (domyślnie 600,
+  wcześniej sztywne 200), a cel z `handoff` jest przycinany na granicy słowa do
+  200 znaków.
 - **Circuit breaker** liczy blokady tej samej pary `(tool, target)` z ostatnich
   10 minut; niezwiązane wywołania wplecione między próby nie zerują licznika.
 - **Provider `local/`**: `MEMGUARD_LOCAL_N_CTX` i zmienne środowiskowe w nazwie

@@ -80,6 +80,7 @@ DEFAULTS: dict[str, Any] = {
         # SessionStart hook: micro-index instead of injecting everything.
         "enabled": True,
         "budget_tokens": 250,
+        "subagent_budget_tokens": 600,  # SubagentStart block, paid per spawn
         "top": 5,
         "delta": True,  # WP7/K1: after the first session per client, only
                         # inject what changed (new memories, a worklog whose

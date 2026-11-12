@@ -899,14 +899,23 @@ def _kimi_first_prompt_block(root: Optional[Path], payload: dict) -> str:
         conn.close()
 
 
+_SUBAGENT_GOAL_CHARS = 200
+_SUBAGENT_CONVENTIONS = 6
+_SUBAGENT_FAILURES = 2
+
+
 def subagent_index(root: Optional[Path], payload: dict) -> str:
     """Compact context for a freshly spawned subagent (SubagentStart).
 
     Subagents start with an empty context and never see the parent session's
     SessionStart or UserPromptSubmit injections. They get the current handoff
-    goal plus active `convention` and `failure` pointers (~200 tokens max),
-    and never advance `session_watermark` so the parent session's delta stays
-    intact.
+    goal plus active `convention` and `failure` entries, and never advance
+    `session_watermark` so the parent session's delta stays intact.
+
+    A convention is a rule to follow, and a subagent may have no MCP tools to
+    resolve a pointer with, so one that costs at most half the budget goes in
+    whole; everything else stays a pointer. The top failures always get their
+    pointer lines.
     """
     cfg = load_config(root)
     if not cfg["session_start"].get("enabled", True):
@@ -921,26 +930,41 @@ def subagent_index(root: Optional[Path], payload: dict) -> str:
         goal = (ho["goal"] or "").strip() if ho else ""
         if not st["total"] and not goal:
             return ""
-        budget = min(int(cfg["session_start"].get("budget_tokens", 250)), 200)
+        budget = int(cfg["session_start"].get("subagent_budget_tokens", 600))
         lines = [f"<memguard>Subagent context ({st['total']} project memories; "
                  "query with `memory_query` before assuming):"]
         if goal:
-            lines.append(f"Goal: {' '.join(goal.split())[:140]}")
+            goal = " ".join(goal.split())
+            if len(goal) > _SUBAGENT_GOAL_CHARS:
+                goal = goal[:_SUBAGENT_GOAL_CHARS].rsplit(" ", 1)[0] + "..."
+            lines.append(f"Goal: {goal}")
         used = sum(count_tokens(ln) for ln in lines)
-        rows = conn.execute(
-            f"SELECT id, type, content, intent, tainted FROM memories "
-            f"WHERE {memory._ACTIVE} AND type IN ('convention', 'failure') "
-            "ORDER BY CASE WHEN type = 'convention' THEN 0 ELSE 1 END, "
-            "access_count DESC, id DESC LIMIT 5").fetchall()
-        for r in rows:
-            row = dict(r)
-            row["scope"] = "project"
+        def _top(kind: str, limit: int) -> list[dict]:
+            found = conn.execute(
+                f"SELECT id, type, content, intent, tainted FROM memories "
+                f"WHERE {memory._ACTIVE} AND type = ? "
+                "ORDER BY access_count DESC, id DESC LIMIT ?", (kind, limit)).fetchall()
+            return [{**dict(r), "scope": "project"} for r in found]
+
+        # failures are sized first so that conventions, however many fit
+        # whole, cannot crowd every dead end out of the block
+        failures = []
+        for row in _top("failure", _SUBAGENT_FAILURES):
             line = _recall_line(row, "pointer")
             t = count_tokens(line)
+            if used + t <= budget:
+                failures.append(line)
+                used += t
+        for row in _top("convention", _SUBAGENT_CONVENTIONS):
+            line = _recall_line(row, "full")
+            if count_tokens(line) > min(budget // 2, budget - used):
+                line = _recall_line(row, "pointer")
+            t = count_tokens(line)
             if used + t > budget:
-                break
+                continue
             lines.append(line)
             used += t
+        lines.extend(failures)
         lines.append("</memguard>")
         return "\n".join(lines)
     finally:
