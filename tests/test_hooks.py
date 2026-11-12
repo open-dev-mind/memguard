@@ -930,15 +930,25 @@ def test_anchor_recall_can_be_switched_off(root, conn, cfg):
                         "tool_input": {"file_path": str(root / "a.py")}}) == (0, "", "")
 
 
-def test_anchor_block_respects_token_budget(root, conn, cfg):
+def test_anchor_block_respects_token_budget(root, conn, cfg, monkeypatch):
+    # pinned to the heuristic: with tiktoken installed the same text costs a
+    # different number of tokens, and the budget below is cut to the token
+    monkeypatch.setattr(hooks_mod, "count_tokens", lambda t: max(1, len(t) // 4) if t else 0)
     _anchored(conn, cfg, "first fact about the module " * 5, "a.py")
     _anchored(conn, cfg, "second fact about the module " * 5, "a.py")
     (root / "a.py").write_text("z = 3", encoding="utf-8")
-    _write_cfg(root, "anchor_recall:\n  budget_tokens: 83\n")  # header + exactly one line
-    _code, _out, err = handle_hook("post-tool-use",
-                                   {"tool_name": "Edit", "cwd": str(root), "session_id": "s5",
-                                    "tool_input": {"file_path": str(root / "a.py")}})
-    assert err.count("- #") == 1
+
+    def edit(session):
+        return handle_hook("post-tool-use",
+                           {"tool_name": "Edit", "cwd": str(root), "session_id": session,
+                            "tool_input": {"file_path": str(root / "a.py")}})[2]
+
+    full = edit("s5-all").splitlines()
+    items = [i for i, ln in enumerate(full) if ln.startswith("- #")]
+    assert len(items) == 2
+    one_line = sum(hooks_mod.count_tokens(ln) for ln in full[:items[0] + 1])
+    _write_cfg(root, f"anchor_recall:\n  budget_tokens: {one_line}\n")  # header + one line
+    assert edit("s5-tight").count("- #") == 1
 
 
 def test_broken_anchor_regex_never_breaks_the_hook(root, conn, cfg):

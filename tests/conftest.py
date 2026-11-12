@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 
+import click.testing
 import pytest
 
 from memguard import db
 from memguard.config import DEFAULTS
+
+if "mix_stderr" not in inspect.signature(click.testing.CliRunner.__init__).parameters:
+    # click 8.2 dropped the argument and always keeps stderr apart, which is
+    # what `mix_stderr=False` asked 8.1 for; accept it so the tests run on both.
+    class _CliRunner(click.testing.CliRunner):
+        def __init__(self, mix_stderr: bool = False, **kwargs):
+            super().__init__(**kwargs)
+
+    click.testing.CliRunner = _CliRunner
 
 
 @pytest.fixture(autouse=True)
