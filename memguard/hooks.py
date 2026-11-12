@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Optional
@@ -963,7 +964,7 @@ def handle_hook(event: str, payload: dict,
                 msg = f"MemGuard blocked this: {reason}"
                 if cb > 0 and streak >= cb:
                     _record_fired_ids(root, [rules.CIRCUIT_BREAKER_RULE_ID], "block")
-                    msg += (f"\n[CIRCUIT BREAKER] Blocked {streak} times in a row on this "
+                    msg += (f"\n[CIRCUIT BREAKER] Blocked {streak} times on this "
                             "target - stop retrying the same call, check memory_query or "
                             "ask the user.")
                 return (2, "", msg)
@@ -1011,7 +1012,14 @@ def handle_hook(event: str, payload: dict,
                      session_index(root, payload, client=client)]
             return (0, "\n".join(p for p in parts if p), "")
         if event == "subagent-start":
-            return (0, subagent_index(root, payload), "")
+            block = subagent_index(root, payload)
+            if not block:
+                return (0, "", "")
+            # Unlike SessionStart/UserPromptSubmit, plain stdout from this event
+            # never reaches the model - only `additionalContext` does.
+            return (0, json.dumps({"hookSpecificOutput": {
+                "hookEventName": "SubagentStart",
+                "additionalContext": block}}, ensure_ascii=False), "")
         if event == "user-prompt-submit":
             parts = [_kimi_first_prompt_block(root, payload) if client == "kimi" else "",
                      recall_block(root, payload), clear_nudge(root, payload)]

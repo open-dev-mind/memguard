@@ -157,3 +157,25 @@ def test_cli_export_and_import(root, conn, cfg):
     assert r.exit_code == 0 and "imported 0" in r.output
     share.shared_path(root).unlink()
     assert CliRunner().invoke(cli, ["import"]).exit_code != 0
+
+
+def test_import_redacts_secrets_and_does_not_duplicate_on_reimport(conn):
+    line = json.dumps({"type": "decision",
+                       "content": "use key nvapi-abc123def456ghi789jkl012mno345 for NIM"})
+    assert share.import_text(conn, line) == (1, 0)
+    # the stored row is keyed over its redacted text; the file's raw text has
+    # to land on the same key or every import adds the line again
+    assert share.import_text(conn, line) == (0, 0)
+    stored = [r["content"] for r in conn.execute("SELECT content FROM memories")]
+    assert stored == ["use key [REDACTED:api-key] for NIM"]
+
+
+def test_import_survives_fields_of_the_wrong_type(conn):
+    lines = [{"type": "decision", "content": "a", "intent": 5},
+             {"type": "decision", "content": "b", "anchor": ["src"]},
+             {"type": "decision", "content": "c", "tainted": {"x": 1}, "tags": "auth"},
+             {"type": "decision", "content": "d", "created_at": 20260101, "source_tool": 3},
+             {"type": "decision", "content": "good one", "anchor": "src/a.py"}]
+    assert share.import_text(conn, "\n".join(json.dumps(e) for e in lines)) == (5, 0)
+    row = conn.execute("SELECT anchor, intent FROM memories WHERE content = 'b'").fetchone()
+    assert row["anchor"] is None and row["intent"] is None

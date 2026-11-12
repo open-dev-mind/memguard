@@ -33,8 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
-from memguard import llm
-from memguard import roi
+from memguard import llm, roi
 
 _RECALL_RE = re.compile(r"<memguard-recall>(.*?)</memguard-recall>", re.S)
 _REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
@@ -254,7 +253,8 @@ def run(conn: sqlite3.Connection, root: Path, *, cfg: dict, limit: int = 20,
 
 
 def format_summary(conn: sqlite3.Connection) -> str:
-    rows = list(conn.execute("SELECT verdict, COUNT(*) AS n FROM contrast_results GROUP BY verdict"))
+    rows = list(conn.execute(
+        "SELECT verdict, COUNT(*) AS n FROM contrast_results GROUP BY verdict"))
     total = sum(r["n"] for r in rows)
     if not total:
         return "Contrast: no samples judged yet (run `memguard contrast`)"
@@ -267,5 +267,6 @@ def format_summary(conn: sqlite3.Connection) -> str:
         "HAVING n >= 2 AND SUM(verdict = 'changed') = 0 ORDER BY n DESC LIMIT 10"))
     if idle:
         lines.append("  never changed an answer (>=2 samples): " + ", ".join(
-            f"{'[user] ' if r['scope'] == 'user' else ''}#{r['memory_id']} x{r['n']}" for r in idle))
+            f"{'[user] ' if r['scope'] == 'user' else ''}#{r['memory_id']} x{r['n']}"
+            for r in idle))
     return "\n".join(lines)

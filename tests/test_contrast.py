@@ -9,9 +9,8 @@ import json
 
 from click.testing import CliRunner
 
-from memguard import contrast
+from memguard import contrast, roi
 from memguard import memory as mem
-from memguard import roi
 from memguard.cli import cli
 from memguard.report import build_report
 
@@ -29,12 +28,14 @@ def _tool_result():
 
 
 def _assistant(text):
-    return json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    return json.dumps({"type": "assistant",
+                       "message": {"content": [{"type": "text", "text": text}]}})
 
 
 def _recall(*ids, event="UserPromptSubmit"):
-    items = "\n".join(f"- {'[user] ' if s == 'user' else ''}#{i} [decision] snippet -> memory_query({i})"
-                      for s, i in ids)
+    items = "\n".join(
+        f"- {'[user] ' if s == 'user' else ''}#{i} [decision] snippet -> memory_query({i})"
+        for s, i in ids)
     return json.dumps({"type": "attachment", "attachment": {
         "type": "hook_success", "hookEvent": event,
         "content": f"<memguard-recall>Possibly relevant memory:\n{items}\n</memguard-recall>"}})
@@ -82,8 +83,10 @@ def _fake_caller(calls):
     def call(entry, system, content):
         calls.append(entry)
         if entry == "nvidia/gen":
-            return "uses JWT" if "<memguard-recall>" in content and "JWT" in content else "generic plan"
-        return '{"applies": 2}' if "uses JWT" in content.split("AGENT ANSWER:")[1] else '{"applies": 0}'
+            recalled = "<memguard-recall>" in content and "JWT" in content
+            return "uses JWT" if recalled else "generic plan"
+        applies = "uses JWT" in content.split("AGENT ANSWER:")[1]
+        return '{"applies": 2}' if applies else '{"applies": 0}'
     return call
 
 
@@ -122,7 +125,8 @@ def test_deleted_memory_is_skipped(root, conn):
 def test_never_changed_memories_are_listed(conn):
     for i, v in enumerate(("no_effect", "redundant")):
         conn.execute("INSERT INTO contrast_results (session_id, prompt_hash, scope, memory_id, "
-                     "a_score, b_score, verdict) VALUES (?, ?, 'project', 7, 0, 0, ?)", (f"s{i}", "h", v))
+                     "a_score, b_score, verdict) VALUES (?, ?, 'project', 7, 0, 0, ?)",
+                     (f"s{i}", "h", v))
     assert "never changed an answer (>=2 samples): #7 x2" in contrast.format_summary(conn)
 
 

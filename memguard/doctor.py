@@ -139,6 +139,34 @@ def _check_kimi_mcp(root: Path) -> Check:
     return Check("kimi mcp", WARN, f"{rel} does not register memguard", fixable=True)
 
 
+_RUNNERS = {"npx": "npx", "bunx": "bunx", "uvx": "uvx"}
+# Flags whose VALUE names the package the runner fetches.
+_PKG_FLAGS = {"-p", "--package", "--from"}
+_PINNED_RE = re.compile(r".@\d|==\d")
+
+
+def _runner_package(args: list[str], runner: str) -> Optional[str]:
+    """The package an `npx`/`uvx` launch fetches: the value of a package flag,
+    else the first positional. Later positionals belong to the server itself
+    (a directory to serve, a URL), not to the runner."""
+    it = iter(args)
+    for a in it:
+        if a in _PKG_FLAGS:
+            return next(it, None)
+        if a.startswith("--package=") or a.startswith("--from="):
+            return a.split("=", 1)[1]
+        if not a.startswith("-"):
+            return a
+    return None
+
+
+def _is_pinned(pkg: str) -> bool:
+    # local paths and URLs are not registry lookups that can drift
+    if pkg.startswith((".", "/", "~")) or "://" in pkg or re.match(r"^[A-Za-z]:[\\/]", pkg):
+        return True
+    return _PINNED_RE.search(pkg) is not None
+
+
 def _check_foreign_mcp(root: Path) -> Optional[Check]:
     """Audit third-party MCP servers in project configs for inline secrets or
     unpinned remote execution. Silent when no third-party servers exist."""
@@ -155,15 +183,19 @@ def _check_foreign_mcp(root: Path) -> Optional[Check]:
             if name == "memguard" or not isinstance(cfg, dict):
                 continue
             foreign.add(name)
-            env_blob = " ".join(f"{k}={v}" for k, v in (cfg.get("env") or {}).items())
+            env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+            env_blob = " ".join(f"{k}={v}" for k, v in env.items())
             if env_blob and hygiene.redact(env_blob)[1]:
                 problems.append(f"{name} ({rel}): inline secret in env")
-            cmd = str(cfg.get("command") or "")
-            args = [str(a) for a in (cfg.get("args") or [])]
-            if cmd in ("npx", "npx.cmd") and "-y" in args:
-                pkgs = [a for a in args if not a.startswith("-")]
-                if any("@" not in p.lstrip("@") for p in pkgs):
-                    problems.append(f"{name} ({rel}): unpinned `npx -y` package")
+            raw_args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
+            args = [str(a) for a in raw_args]
+            if args and hygiene.redact(" ".join(args))[1]:
+                problems.append(f"{name} ({rel}): inline secret in args")
+            runner = _RUNNERS.get(Path(str(cfg.get("command") or "")).stem.lower())
+            if runner:
+                pkg = _runner_package(args, runner)
+                if pkg and not _is_pinned(pkg):
+                    problems.append(f"{name} ({rel}): unpinned `{runner}` package {pkg}")
     if not foreign:
         return None
     if problems:

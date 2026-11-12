@@ -52,25 +52,35 @@ def record_action(conn: sqlite3.Connection, tool: str, decision: str, *,
     conn.commit()
 
 
+_STREAK_WINDOW = "-10 minutes"
+
+
 def consecutive_blocks(conn: sqlite3.Connection, tool: str,
                        target: Optional[str], limit: int = 10) -> int:
-    """How many of the newest guarded calls in action_log are consecutive
-    `block` verdicts on the same (tool, target)."""
+    """How many times in a row this (tool, target) was blocked recently.
+
+    Only rows for the same pair count or reset the streak: action_log is shared
+    by every session on the project and an agent rarely retries back-to-back, so
+    an unrelated call in between (its own `git status`, another agent's edit)
+    must not hide a retry loop. The time window keeps yesterday's blocks out."""
     rows = conn.execute(
-        "SELECT tool, decision, target FROM action_log ORDER BY id DESC LIMIT ?",
-        (limit,)).fetchall()
+        "SELECT decision FROM action_log WHERE tool = ? AND target IS ? "
+        "AND created_at >= datetime('now', ?) ORDER BY id DESC LIMIT ?",
+        (tool, target, _STREAK_WINDOW, limit)).fetchall()
     streak = 0
     for r in rows:
-        if r["decision"] == "block" and r["tool"] == tool and r["target"] == target:
-            streak += 1
-        else:
+        if r["decision"] != "block":
             break
+        streak += 1
     return streak
 
 
 def prune_actions(conn: sqlite3.Connection, days: int) -> int:
     """Drop action_log rows older than *days* (0 keeps everything)."""
+    # Doctor's latency probe (`input=b"{}"`) used to log `tool = '?'` on every run.
+    conn.execute("DELETE FROM action_log WHERE tool = '?'")
     if days <= 0:
+        conn.commit()
         return 0
     cur = conn.execute(
         "DELETE FROM action_log WHERE created_at < datetime('now', ?)", (f"-{days} days",))

@@ -396,3 +396,32 @@ def test_local_provider_caches_model_and_returns_completion(tmp_path, monkeypatc
     out2 = llm._consult_one("local", "basal-omni-mini.gguf", "q2", {})
     assert out1 == '{"applies": 2}' and out2 == '{"applies": 2}'
     assert loads == ["basal-omni-mini.gguf"]  # loaded once, reused across calls
+
+
+def test_local_spec_resolves_environment_variables(monkeypatch):
+    monkeypatch.setenv("MEMGUARD_LOCAL_GGUF", "/models/judge.gguf")
+    assert llm._resolve_local_spec("MEMGUARD_LOCAL_GGUF") == "/models/judge.gguf"
+    assert llm._resolve_local_spec("$MEMGUARD_LOCAL_GGUF") == "/models/judge.gguf"
+    assert llm._resolve_local_spec("${MEMGUARD_LOCAL_GGUF}") == "/models/judge.gguf"
+    monkeypatch.delenv("MEMGUARD_LOCAL_GGUF")
+    assert llm._resolve_local_spec("judge.gguf") == "judge.gguf"
+
+
+def test_local_n_ctx_comes_from_environment_with_a_safe_fallback(monkeypatch):
+    monkeypatch.delenv("MEMGUARD_LOCAL_N_CTX", raising=False)
+    assert llm._local_n_ctx() == 4096
+    monkeypatch.setenv("MEMGUARD_LOCAL_N_CTX", "8192")
+    assert llm._local_n_ctx() == 8192
+    for bad in ("lots", "0", "-5"):
+        monkeypatch.setenv("MEMGUARD_LOCAL_N_CTX", bad)
+        assert llm._local_n_ctx() == 4096
+
+
+def test_missing_windows_path_is_not_mistaken_for_a_hub_repo(tmp_path):
+    # the drive colon used to route this to Llama.from_pretrained(repo_id="C")
+    with pytest.raises(llm.LLMError, match="not found"):
+        llm._load_local_model(r"C:\no\such\model.gguf")
+    with pytest.raises(llm.LLMError, match="not found"):
+        llm._load_local_model(str(tmp_path / "missing.gguf"))
+    assert llm._HF_SPEC_RE.match("owner/repo:*Q4_K_M.gguf").groups() == (
+        "owner/repo", "*Q4_K_M.gguf")

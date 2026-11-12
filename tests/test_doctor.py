@@ -380,7 +380,8 @@ def test_foreign_mcp_warns_on_inline_secret_and_unpinned_npx(root, tmp_path):
     }}), encoding="utf-8")
     check = doctor._check_foreign_mcp(r)
     assert check is not None and check.status == doctor.WARN
-    assert "inline secret" in check.detail and "unpinned `npx -y`" in check.detail
+    assert "inline secret in env" in check.detail
+    assert "unpinned `npx` package some-mcp-pkg" in check.detail
 
     (r / ".mcp.json").write_text(json.dumps({"mcpServers": {
         "memguard": {"command": "python", "args": ["-m", "memguard", "serve"]},
@@ -388,3 +389,30 @@ def test_foreign_mcp_warns_on_inline_secret_and_unpinned_npx(root, tmp_path):
     }}), encoding="utf-8")
     ok_check = doctor._check_foreign_mcp(r)
     assert ok_check is not None and ok_check.status == doctor.OK
+
+
+def _foreign(root, **server):
+    r, _home = _wired(root)
+    (r / ".mcp.json").write_text(json.dumps({"mcpServers": {"x": server}}), encoding="utf-8")
+    return doctor._check_foreign_mcp(r)
+
+
+def test_foreign_mcp_server_arguments_are_not_mistaken_for_packages(root, tmp_path):
+    check = _foreign(root, command="npx",
+                     args=["-y", "@modelcontextprotocol/server-fs@1.0.0", "/srv/data", "docs"])
+    assert check.status == doctor.OK
+
+
+def test_foreign_mcp_covers_uvx_package_flags_and_secrets_in_args(root, tmp_path):
+    assert "unpinned `uvx` package mcp-server-git" in _foreign(
+        root, command="uvx", args=["mcp-server-git", "--repository", "."]).detail
+    assert _foreign(root, command="uvx", args=["mcp-server-git==2025.1.14"]).status == doctor.OK
+    assert "unpinned `uvx` package some-tool" in _foreign(
+        root, command="uvx", args=["--from", "some-tool", "serve"]).detail
+    assert "unpinned `npx` package @scope/pkg" in _foreign(
+        root, command="C:\\nodejs\\npx.cmd", args=["@scope/pkg"]).detail
+    assert "inline secret in args" in _foreign(
+        root, command="node", args=["server.js", "--token",
+                                    "nvapi-abc123def456ghi789jkl012mno345"]).detail
+    assert _foreign(root, command="node", args=["server.js"],
+                    env={"API_KEY": "${MY_API_KEY}"}).status == doctor.OK

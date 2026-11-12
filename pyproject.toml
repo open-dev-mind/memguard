@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 local-embeddings = ["sentence-transformers>=3.0"]
+local-llm = ["llama-cpp-python>=0.3"]
 tokens = ["tiktoken>=0.7"]
 dev = ["pytest>=8.0", "ruff>=0.5"]
 

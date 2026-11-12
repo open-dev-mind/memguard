@@ -278,21 +278,49 @@ def _slug(entry: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", entry)
 
 
+# `owner/repo:file-glob`. The slash is what tells it apart from `C:\models\x.gguf`.
+_HF_SPEC_RE = re.compile(r"^([\w.-]+/[\w.-]+):(.+)$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DEFAULT_LOCAL_N_CTX = 4096
+
+
+def _resolve_local_spec(spec: str) -> str:
+    if _ENV_NAME_RE.match(spec) and os.environ.get(spec):
+        return os.environ[spec]
+    return os.path.expandvars(spec)
+
+
+def _local_n_ctx() -> int:
+    raw = os.environ.get("MEMGUARD_LOCAL_N_CTX", "")
+    try:
+        n = int(raw)
+    except ValueError:
+        return _DEFAULT_LOCAL_N_CTX
+    return n if n > 0 else _DEFAULT_LOCAL_N_CTX
+
+
 def _load_local_model(spec: str):
-    """Load a GGUF model via llama-cpp-python (`path.gguf` or `repo_id:glob`)."""
+    """Load a GGUF model via llama-cpp-python.
+
+    *spec* is a path, a Hugging Face `owner/repo:glob`, or either of those
+    behind an environment variable (`$VAR`, `${VAR}`, or the bare name of a set
+    variable) - panel entries live in config.yaml, where no shell expands them.
+    """
+    spec = _resolve_local_spec(spec)
+    p = Path(spec).expanduser()
+    hf = None if p.exists() else _HF_SPEC_RE.match(spec)
+    if hf is None and not p.exists():
+        raise LLMError(f"local GGUF model not found: {p}")
     try:
         from llama_cpp import Llama  # type: ignore[import-not-found]  # noqa: PLC0415
     except ImportError as exc:
         raise LLMError("local provider requires llama-cpp-python "
-                       "(pip install llama-cpp-python)") from exc
-    p = Path(spec).expanduser()
-    if ":" in spec and not p.exists():
-        repo_id, filename = spec.split(":", 1)
-        return Llama.from_pretrained(repo_id=repo_id, filename=filename,
-                                     n_ctx=4096, verbose=False)
-    if not p.exists():
-        raise LLMError(f"local GGUF model not found: {p}")
-    return Llama(model_path=str(p), n_ctx=4096, verbose=False)
+                       '(pip install "memguard[local-llm]")') from exc
+    n_ctx = _local_n_ctx()
+    if hf is not None:
+        return Llama.from_pretrained(repo_id=hf.group(1), filename=hf.group(2),
+                                     n_ctx=n_ctx, verbose=False)
+    return Llama(model_path=str(p), n_ctx=n_ctx, verbose=False)
 
 
 def _consult_local(model: str, content: str, ccfg: dict) -> str:

@@ -133,3 +133,10 @@ def test_cli_report_runs(root):
     _invoke(["add", "a stored decision", "--no-embed"])
     out = _invoke(["report"]).stdout
     assert "Memory:" in out and "Rules:" in out and "Recall:" in out
+
+
+def test_prune_actions_drops_legacy_probe_rows_even_with_retention_off(conn, root):
+    report.record_action(conn, "?", "allow")
+    report.record_action(conn, "Bash", "allow", target="git status")
+    assert report.prune_actions(conn, 0) == 0
+    assert [r["tool"] for r in conn.execute("SELECT tool FROM action_log")] == ["Bash"]

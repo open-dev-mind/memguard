@@ -124,11 +124,22 @@ def _entries(text: str) -> list[dict]:
         if (entry.get("type") not in MEMORY_TYPES or not isinstance(content, str)
                 or not content.strip()):
             continue
+        # A hand-written line can hold anything; a field of the wrong type
+        # would fail the INSERT and take the whole import down with it.
+        for field in ("intent", "anchor", "source_tool", "created_at", "tainted",
+                      "supersedes"):
+            if not isinstance(entry.get(field), str):
+                entry[field] = None
+        if not isinstance(entry.get("tags"), list):
+            entry["tags"] = []
+        # Redacted on the way in as on the way out: local rows are keyed over
+        # their redacted text, so a secret in the file would never match its
+        # own stored copy and the line would be imported again every time.
+        entry["content"] = redact(content)[0].strip()
+        entry["intent"] = (redact(entry["intent"])[0].strip() or None) if entry["intent"] else None
         # recomputed, never read from the line: the key is a claim about the
         # text, and a hand-edited line would otherwise carry a stale one
-        entry["key"] = _key(entry["type"], entry.get("intent"), content)
-        if not isinstance(entry.get("supersedes"), str):
-            entry["supersedes"] = None
+        entry["key"] = _key(entry["type"], entry["intent"], entry["content"])
         seen.setdefault(entry["key"], entry)
     return list(seen.values())
 

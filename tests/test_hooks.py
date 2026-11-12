@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from memguard import db, memory, rules
 from memguard import hooks as hooks_mod
 from memguard import scopes as scopes_mod
@@ -792,11 +794,22 @@ def test_circuit_breaker_escalates_on_consecutive_blocks_and_resets_on_allow(roo
     assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", blocked_call)[2]
     assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", blocked_call)[2]
     code, _out, err3 = handle_hook("pre-tool-use", blocked_call)
-    assert code == 2 and "[CIRCUIT BREAKER] Blocked 3 times in a row" in err3
+    assert code == 2 and "[CIRCUIT BREAKER] Blocked 3 times" in err3
 
-    # an allowed call in between resets the consecutive streak
+    # an unrelated call in between (this agent's or another session's) must not
+    # hide the retry loop
     handle_hook("pre-tool-use", {"tool_name": "Bash", "cwd": str(root),
                                  "tool_input": {"command": "git status"}})
+    assert "[CIRCUIT BREAKER] Blocked 4 times" in handle_hook("pre-tool-use", blocked_call)[2]
+
+    # a different target starts its own count
+    other = {"tool_name": "Edit", "cwd": str(root),
+             "tool_input": {"file_path": str(root / "sub" / ".env")}}
+    assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", other)[2]
+
+    # blocks older than the window no longer count
+    conn.execute("UPDATE action_log SET created_at = datetime('now', '-1 hour')")
+    conn.commit()
     assert "[CIRCUIT BREAKER]" not in handle_hook("pre-tool-use", blocked_call)[2]
 
 
@@ -810,9 +823,13 @@ def test_subagent_start_injects_goal_and_conventions_without_moving_watermark(ro
                       cfg=cfg, embed=False, intent="how to configure pool")
     code, out, err = handle_hook("subagent-start", {"cwd": str(root)})
     assert code == 0 and err == ""
-    assert "<memguard>Subagent context" in out
-    assert "migrate auth to JWT" in out
-    assert "snake_case" in out and "deadlocks under WAL" in out
+    # Claude Code ignores plain stdout for this event; context must ride in JSON
+    hso = json.loads(out)["hookSpecificOutput"]
+    assert hso["hookEventName"] == "SubagentStart"
+    ctx = hso["additionalContext"]
+    assert ctx.startswith("<memguard>Subagent context")
+    assert "migrate auth to JWT" in ctx
+    assert "snake_case" in ctx and "deadlocks under WAL" in ctx
     # parent session's watermark must stay untouched
     assert worklog.get_watermark(conn, "default") is None
 
