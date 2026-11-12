@@ -20,7 +20,7 @@ import re
 import subprocess
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable, Optional
 
 import yaml
@@ -191,7 +191,10 @@ def _check_foreign_mcp(root: Path) -> Optional[Check]:
             args = [str(a) for a in raw_args]
             if args and hygiene.redact(" ".join(args))[1]:
                 problems.append(f"{name} ({rel}): inline secret in args")
-            runner = _RUNNERS.get(Path(str(cfg.get("command") or "")).stem.lower())
+            # Windows flavour on every OS: it splits on both separators, and a
+            # config written on one machine is audited on another
+            command = PureWindowsPath(str(cfg.get("command") or ""))
+            runner = _RUNNERS.get(command.stem.lower())
             if runner:
                 pkg = _runner_package(args, runner)
                 if pkg and not _is_pinned(pkg):
