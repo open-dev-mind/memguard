@@ -1,6 +1,6 @@
 # Historia wersji
 
-### Niewydane
+### 0.12.1 — 2026-11-12
 Poprawki po przeglądzie 0.12.0.
 
 - **`SubagentStart` faktycznie dociera do subagenta**: blok jedzie jako JSON
