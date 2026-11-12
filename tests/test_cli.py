@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 
 import pytest
 from click.testing import CliRunner
@@ -437,3 +438,41 @@ def test_reembed_user_scope_works_without_project(tmp_path, monkeypatch):
     res = _invoke(["reembed", "--scope=user"])
     assert res.exit_code == 0 and "embedded 1/1" in res.output
     assert not (tmp_path / ".memguard").exists()
+
+
+def test_fast_args_accepts_plain_hook_calls_and_defers_the_rest():
+    from memguard.hooks import fast_args
+
+    assert fast_args(["pre-tool-use"]) == ("pre-tool-use", None)
+    assert fast_args(["stop", "--client", "kimi"]) == ("stop", "kimi")
+    assert fast_args(["--client=kimi", "user-prompt-submit"]) == ("user-prompt-submit", "kimi")
+    # anything click would answer with help or an error stays with click
+    for argv in ([], ["--help"], ["no-such-event"], ["stop", "extra"], ["stop", "--client"],
+                 ["stop", "--verbose"]):
+        assert fast_args(argv) is None
+
+
+def test_hook_fast_path_blocks_without_importing_click(root):
+    import subprocess
+
+    (root / ".memguard" / "rules.yaml").write_text(
+        "rules:\n  - id: secrets\n    type: block_paths\n    paths: ['.env']\n", encoding="utf-8")
+    payload = json.dumps({"tool_name": "Edit", "cwd": str(root),
+                          "tool_input": {"file_path": str(root / ".env")}})
+    probe = ("import sys, runpy\n"
+             "sys.argv = ['memguard', 'hook', 'pre-tool-use']\n"
+             "try:\n"
+             "    runpy.run_module('memguard', run_name='__main__')\n"
+             "except SystemExit as exc:\n"
+             "    sys.stderr.write('click-loaded' if 'click' in sys.modules else 'click-free')\n"
+             "    raise\n")
+    r = subprocess.run([sys.executable, "-c", probe], input=payload.encode("utf-8"),
+                       capture_output=True)
+    err = r.stderr.decode("utf-8")
+    assert r.returncode == 2 and "MemGuard blocked this" in err
+    assert "click-free" in err
+
+    # a call the fast path does not recognise still reaches click's own error
+    r = subprocess.run([sys.executable, "-m", "memguard", "hook", "no-such-event"],
+                       capture_output=True)
+    assert r.returncode == 2 and b"Invalid value" in r.stderr

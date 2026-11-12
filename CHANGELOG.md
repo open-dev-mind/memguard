@@ -16,6 +16,9 @@ Poprawki po przeglądzie 0.12.0.
 - **Import `shared.jsonl`**: treść jest redagowana przy imporcie (linia z
   sekretem nie dubluje się już przy każdym imporcie), a pole złego typu w jednej
   linii nie wycofuje całego importu.
+- **Szybszy hook**: `python -m memguard hook <zdarzenie>` omija `click` i całe
+  drzewo komend, a `urllib` ładuje się dopiero przy faktycznym żądaniu HTTP;
+  zimne wywołanie `pre-tool-use` spadło z ok. 240 ms do ok. 170 ms.
 - **Higiena**: jednorazowe czyszczenie `action_log` przeniesione z każdego
   połączenia z bazą do `memguard gc`; CI (ruff + pytest, Ubuntu i Windows).
 

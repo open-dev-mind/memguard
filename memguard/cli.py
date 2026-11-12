@@ -14,7 +14,6 @@ Subcommands:
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -24,7 +23,8 @@ from memguard import __version__, db, worklog
 from memguard import memory as mem
 from memguard import rules as rules_mod
 from memguard.config import CONFIG_NAME, load_config, load_dotenv
-from memguard.hooks import EVENTS, handle_hook
+from memguard.hooks import EVENTS, run_hook
+from memguard.stdio import force_utf8_stdio as _force_utf8_stdio
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -736,28 +736,6 @@ def questions_close(qid) -> None:
 # integration surfaces
 # --------------------------------------------------------------------------- #
 
-def _force_utf8_stdio() -> None:
-    """Every command speaks UTF-8, because almost every command prints text
-    this project did not author.
-
-    Without this, Windows decodes stdio in the console codepage (cp1250 on
-    Polish systems): UTF-8 payloads from the AI CLI get mangled BEFORE the
-    JSON parse, so non-ASCII memory content is stored corrupted — and hook
-    stdout written in cp1250 is read back by the CLI as UTF-8 garbage.
-
-    This started as a fix for the machine-to-machine channels (serve, hooks),
-    then had to be added to `review`, then to `models`, and would have been
-    missed again on `annotate` — the same bug four times, because "which
-    commands print foreign text?" is answered wrong every time. It is not
-    worth deciding per command: memory content, handoffs, questions, vendor
-    catalogs and transcripts are all text we do not control, and a real
-    console gets correct Unicode I/O anyway (PEP 528), so forcing it there
-    changes nothing. Applied once in the group callback instead."""
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
-
-
 @cli.command()
 def serve() -> None:
     """Run the MCP server on stdio (registered in .mcp.json by `memguard init`)."""
@@ -872,18 +850,7 @@ def review(scan, accept_id, mtype, reject_id, reject_all) -> None:
               help="Calling CLI (e.g. 'kimi') — adjusts hook behavior.")
 def hook(event: str, client: str | None) -> None:
     """Hook dispatcher (called by the AI CLI, reads the payload from stdin)."""
-    _force_utf8_stdio()
-    raw = sys.stdin.read()
-    try:
-        payload = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        payload = {}
-    code, out, err = handle_hook(event, payload, client=client)
-    if out:
-        click.echo(out)
-    if err:
-        click.echo(err, err=True)
-    sys.exit(code)
+    sys.exit(run_hook(event, client))
 
 
 @cli.group()

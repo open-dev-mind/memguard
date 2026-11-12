@@ -18,6 +18,7 @@ import fnmatch
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +38,7 @@ from memguard import (
 from memguard.config import load_config
 from memguard.embed import EmbedError, rerank
 from memguard.rules import _rel_posix  # one definition of "path relative to the repo"
+from memguard.stdio import force_utf8_stdio
 from memguard.tokens import count_tokens
 
 EVENTS = ("pre-tool-use", "post-tool-use", "stop", "session-start",
@@ -1029,3 +1031,42 @@ def handle_hook(event: str, payload: dict,
         return (0, "", f"[memguard] unknown hook event '{event}'")
     except Exception as exc:  # noqa: BLE0001 - a hook must never brick the session
         return (0, "", f"[memguard] hook error (fail-open): {exc}")
+
+
+def run_hook(event: str, client: Optional[str] = None) -> int:
+    """One hook call end to end: payload from stdin, verdict on stdout/stderr.
+    Returns the exit code."""
+    force_utf8_stdio()
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    code, out, err = handle_hook(event, payload, client=client)
+    if out:
+        sys.stdout.write(out + "\n")
+    if err:
+        sys.stderr.write(err + "\n")
+    return code
+
+
+def fast_args(argv: list[str]) -> Optional[tuple[str, Optional[str]]]:
+    """(event, client) when *argv* - what follows `memguard hook` - is a plain
+    hook call; None for anything else (`--help`, a typo), which is left to the
+    click command so its messages stay in one place."""
+    event = client = None
+    it = iter(argv)
+    for arg in it:
+        if arg == "--client":
+            client = next(it, None)
+            if client is None:
+                return None
+        elif arg.startswith("--client="):
+            client = arg.split("=", 1)[1]
+        elif arg.startswith("-") or event is not None:
+            return None
+        else:
+            event = arg
+    return (event, client) if event in EVENTS else None

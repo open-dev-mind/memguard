@@ -15,8 +15,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import urllib.error
-import urllib.request
 from typing import Optional
 
 from memguard.db import blob_to_vec, vec_to_blob
@@ -40,6 +38,11 @@ class EmbedError(Exception):
 
 def _http_post_json(url: str, payload: dict, headers: dict,
                     timeout: float = _TIMEOUT_S) -> dict:  # seam for tests
+    # Imported here: every hook call imports this module, and urllib.request
+    # is a quarter of that import for a request most hook calls never make.
+    import urllib.error  # noqa: PLC0415
+    import urllib.request  # noqa: PLC0415
+
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
