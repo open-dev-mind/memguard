@@ -1,8 +1,7 @@
-
 # MemGuard config — safe defaults; every key is optional.
 embedding:
   provider: auto
-  model: nvidia/nemotron-3.5-embed-8b   # 2026-10-25: e5-v5 EOL (410); 8b = 28/29 hit@3 (#125)
+  model: nvidia/nemotron-3.5-embed-8b
   dim: 4096
 recall:                 # automatic per-prompt memory injection (local, $0)
   enabled: true
@@ -14,26 +13,24 @@ session_start:          # micro-index at session start (instead of a context dum
   top: 5
 context:
   default_budget: 1500
-consult:                # konsultacja panelowa (narzędzie consult / memguard consult)
+consult:                # multi-model panel consultation (`memguard consult`)
   enabled: true
-  panel:                # provider/model-id; płatne wpisy to Twoja decyzja, podjęta tutaj
-    # darmowe, sprawdzone 2026-10-25 na pytaniu projektowym (czas odpowiedzi):
-    - nvidia/nvidia/nemotron-3-ultra-550b-a55b       # NVIDIA, 550B MoE, rozumujący; 13 s
-    - nvidia/minimaxai/minimax-m3.1-flash            # MiniMax, następca m3 (EOL); 65 s
-    - nvidia/meta/muse-glimmer-30b                   # Meta, rozumujący 30B; 76 s
-    - openrouter/dots-studio/dots-3-note-preview:free # Dots, 280B MoE; 39 s; OpenRouter free = limit dzienny, "preview"
-    # płatne:
-    - moonshot/kimi-k3              # KIMI_API_KEY; 34 s, najlepsze recenzje
-    # - gemini/gemini-3.6-flash       # GEMINI_API_KEY; 2026-10-25: HTTP 402, wyczerpane kredyty AI Studio
-    # - gemini/gemini-3.1-pro-preview # j.w.; odkomentuj oba po doładowaniu
+  panel:                # provider/model-id; enable paid providers as needed
+    - nvidia/nvidia/nemotron-3-ultra-550b-a55b
+    - nvidia/minimaxai/minimax-m3.1-flash
+    - nvidia/meta/muse-glimmer-30b
+    - openrouter/dots-studio/dots-3-note-preview:free
+    - moonshot/kimi-k3              # requires KIMI_API_KEY
+    # - gemini/gemini-3.6-flash       # requires GEMINI_API_KEY
+    # - gemini/gemini-3.1-pro-preview # requires GEMINI_API_KEY
   max_tokens: 16000
-  timeout_s: 480        # modele rozumujące potrafią myśleć minutami
-  models_ttl_h: 24      # cache katalogu modeli (memguard models)
-contrast:               # memguard contrast: czy wstrzyknięta pamięć zmienia odpowiedź (#127)
-  generator: nvidia/nvidia/nemotron-3.5-lightning-30b-a3b   # tani, szybki (~2-20 s)
-  judge: nvidia/minimaxai/minimax-m3.1-flash                # INNA rodzina niż generator; pilot: 0/37 fałszywych
-  concurrency: 2        # darmowy NIM odpowiada 429 powyżej tego
+  timeout_s: 480        # reasoning models may take several minutes
+  models_ttl_h: 24      # cache lifetime of the model catalog (`memguard models`)
+contrast:               # causal A/B recall check (`memguard contrast`)
+  generator: nvidia/nvidia/nemotron-3.5-lightning-30b-a3b
+  judge: nvidia/minimaxai/minimax-m3.1-flash
+  concurrency: 2        # avoid rate-limiting on free NIM tiers
 rules:
-  allow_self_edit: false   # straż H1: rules.yaml/config.yaml edytuje człowiek
-verify:                 # Stop hook: blokuj turę, gdy odpowiedź twierdzi coś, czego nie zrobiła
+  allow_self_edit: false   # keep rules.yaml/config.yaml human-controlled
+verify:                 # experimental Stop hook: flag unverified tool claims
   enabled: true

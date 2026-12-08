@@ -1,5 +1,19 @@
 # Historia wersji
 
+### 0.13.0 — 2026-12-08
+Open-source release & first-class OpenAI Codex CLI support.
+
+- **OpenAI Codex CLI wiring**: `memguard init` and `memguard doctor --fix` now
+  create/merge project-level `.codex/config.toml` (`[mcp_servers.memguard]`),
+  preserving existing TOML settings idempotently, and report `Codex CLI` in
+  `memguard doctor` and the Capability Matrix.
+- **Offline test isolation**: `test_cli_calibrate_requires_provider` now isolates
+  cwd and embedding provider so `pytest` stays 100% offline even when a local
+  `.env` has `NVIDIA_API_KEY`.
+- **Open-source documentation & packaging**: English `README.md` (with Polish
+  guide preserved in `README.pl.md`), `SECURITY.md`, `CONTRIBUTING.md`, full
+  `pyproject.toml` metadata, and sanitized repo configs.
+
 ### 0.12.1 — 2026-11-12
 Poprawki po przeglądzie 0.12.0.
 

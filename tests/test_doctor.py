@@ -175,6 +175,18 @@ def test_kimi_mcp_warn_when_unregistered_and_fix_repairs(root, tmp_path):
         == doctor.OK
 
 
+def test_codex_mcp_warn_when_unregistered_and_fix_repairs(root, tmp_path):
+    r, home = _wired(root)
+    cfg = r / ".codex" / "config.toml"
+    cfg.write_text('model = "gpt-5-codex"\n', encoding="utf-8")
+    checks = doctor.run_checks(r, home, load_config(), probe=False)
+    assert _status(checks, "codex mcp") == doctor.WARN
+    doctor.apply_fixes(r, home, lambda *_: None)
+    assert _status(doctor.run_checks(r, home, load_config(), probe=False), "codex mcp") \
+        == doctor.OK
+    assert 'model = "gpt-5-codex"' in cfg.read_text(encoding="utf-8")
+
+
 def test_kimi_hooks_skip_when_not_detected(root, tmp_path, monkeypatch):
     monkeypatch.setattr(bootstrap.shutil, "which", lambda _x: None)
     r, home = _wired(root)
@@ -315,6 +327,8 @@ def test_capability_matrix_full_tier_when_wired(root, tmp_path):
     matrix = doctor.capability_matrix(checks)
     assert "Claude Code" in matrix and "full: rule enforcement" in matrix
     assert "Kimi Code" in matrix
+    codex_line = next(ln for ln in matrix.splitlines() if "Codex CLI" in ln)
+    assert "index only" in codex_line
     gemini_line = next(ln for ln in matrix.splitlines() if "Gemini" in ln)
     assert "index only" in gemini_line
     cline_line = next(ln for ln in matrix.splitlines() if "Cline" in ln)

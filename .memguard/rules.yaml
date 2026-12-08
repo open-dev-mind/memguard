@@ -7,8 +7,8 @@ rules:
     type: block_paths
     paths: [".env", "**/*.pem", "**/id_rsa*"]
 
-  - id: protect-repo-internals   # edycja wnętrza .git = korupcja (git idzie przez Bash);
-    type: block_paths            # bazę pamięci rusza tylko memguard, nie agent
+  - id: protect-repo-internals   # editing .git directly risks corruption (use git CLI);
+    type: block_paths            # only memguard should mutate memory.db
     paths: [".git/**", ".memguard/memory.db*"]
 
   - id: no-dangerous-commands
@@ -18,7 +18,7 @@ rules:
       - "rm\\s+-[rRfF]+\\s+[/~]"
       - "rm\\s+-\\w*r\\w*\\s+[^|;&]*-\\w*f\\w*\\s+[/~]"
       - "rm\\s+-\\w*f\\w*\\s+[^|;&]*-\\w*r\\w*\\s+[/~]"
-      # Remove-Item: tylko korzeń dysku / katalog domowy (analogicznie do rm)
+      # Remove-Item: block drive root / home directory wipes (analogous to rm)
       - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*[A-Za-z]:\\(?=\s|$|["''])'
       - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*~(?=[/\s\\'']|$)'
       - '(?i)Remove-Item(?=[^|;&]*-Recurse)(?=[^|;&]*-Force)[^|;&]*%USERPROFILE%'

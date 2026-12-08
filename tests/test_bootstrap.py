@@ -26,6 +26,7 @@ def test_init_creates_everything(tmp_path):
     assert (tmp_path / ".claude" / "settings.json").exists()
     assert (tmp_path / ".gemini" / "settings.json").exists()
     assert (tmp_path / ".kimi-code" / "mcp.json").exists()
+    assert (tmp_path / ".codex" / "config.toml").exists()
     assert (tmp_path / "CLAUDE.md").exists()
     assert (tmp_path / "GEMINI.md").exists()
     assert (tmp_path / ".clinerules").exists()
@@ -38,6 +39,7 @@ def test_init_is_idempotent(tmp_path):
              for p in [tmp_path / ".mcp.json", tmp_path / ".claude" / "settings.json",
                        tmp_path / ".gemini" / "settings.json",
                        tmp_path / ".kimi-code" / "mcp.json",
+                       tmp_path / ".codex" / "config.toml",
                        tmp_path / "CLAUDE.md", tmp_path / "GEMINI.md",
                        tmp_path / "AGENTS.md", tmp_path / ".clinerules",
                        tmp_path / ".gitignore"]}
@@ -434,3 +436,25 @@ def test_agents_md_block_preserves_surrounding_content(tmp_path):
     _init(tmp_path)
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "keep me" in text and bootstrap.MG_START in text
+
+
+def test_codex_config_merge_preserves_existing_settings(tmp_path):
+    (tmp_path / ".codex").mkdir()
+    cfg = tmp_path / ".codex" / "config.toml"
+    cfg.write_text('model = "gpt-5-codex"\n\n[mcp_servers.other]\ncommand = "npx"\n',
+                   encoding="utf-8")
+    _init(tmp_path)
+    text = cfg.read_text(encoding="utf-8")
+    assert 'model = "gpt-5-codex"' in text
+    assert "[mcp_servers.other]" in text
+    assert "[mcp_servers.memguard]" in text
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib is not None:
+        parsed = tomllib.loads(text)
+        assert parsed["model"] == "gpt-5-codex"
+        assert parsed["mcp_servers"]["memguard"]["args"] == ["-m", "memguard", "serve"]
+    _init(tmp_path)
+    assert cfg.read_text(encoding="utf-8") == text

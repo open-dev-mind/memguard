@@ -1,0 +1,3 @@
+[mcp_servers.memguard]
+command = "python"
+args = ["-m", "memguard", "serve"]

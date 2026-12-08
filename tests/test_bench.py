@@ -137,7 +137,9 @@ def test_calibrate_without_provider_raises(monkeypatch):
         bench.calibrate([_SPEC], cfg=_CFG)
 
 
-def test_cli_calibrate_requires_provider(root, tmp_path):
+def test_cli_calibrate_requires_provider(root, tmp_path, monkeypatch):
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(bench, "embed_texts", lambda texts, **kw: None)
     spec = tmp_path / "c.yaml"
     spec.write_text(
         "name: t\nmemories:\n  - id: jwt\n    content: auth uses jwt tokens\n"

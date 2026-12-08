@@ -139,6 +139,19 @@ def _check_kimi_mcp(root: Path) -> Check:
     return Check("kimi mcp", WARN, f"{rel} does not register memguard", fixable=True)
 
 
+def _check_codex_mcp(root: Path) -> Check:
+    """Project-level `.codex/config.toml` — WARN when absent or missing memguard."""
+    rel = ".codex/config.toml"
+    path = root / rel
+    try:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+    except OSError:
+        text = ""
+    if bootstrap._CODEX_MEMGUARD_RE.search(text):
+        return Check("codex mcp", OK, f"{rel} registers memguard")
+    return Check("codex mcp", WARN, f"{rel} does not register memguard", fixable=True)
+
+
 _RUNNERS = {"npx": "npx", "bunx": "bunx", "uvx": "uvx"}
 # Flags whose VALUE names the package the runner fetches.
 _PKG_FLAGS = {"-p", "--package", "--from"}
@@ -578,6 +591,9 @@ _CAPABILITY_ROWS = [
     ("Kimi Code", "kimi mcp", "kimi hooks",
      "full: rule enforcement + automatic recall "
      "(session-start rides the first prompt, not a native hook)"),
+    ("Codex CLI", "codex mcp", None,
+     "index only: MCP via .codex/config.toml + AGENTS.md - rules.yaml is self-enforced, "
+     "recall is manual memory_query"),
     ("Gemini CLI / Antigravity", "gemini mcp", None,
      "index only: no hook layer for this client - rules.yaml is self-enforced, "
      "recall is manual memory_query"),
@@ -638,6 +654,7 @@ def run_checks(root: Path, home: Path, cfg: dict, *, probe: bool = True) -> list
     checks.append(_check_project_mcp(root, "claude mcp", ".mcp.json"))
     checks.append(_check_project_mcp(root, "gemini mcp", ".gemini/settings.json"))
     checks.append(_check_kimi_mcp(root))
+    checks.append(_check_codex_mcp(root))
     foreign_check = _check_foreign_mcp(root)
     if foreign_check is not None:
         checks.append(foreign_check)
@@ -661,6 +678,7 @@ def apply_fixes(root: Path, home: Path, echo: Callable[[str], None]) -> None:
     bootstrap._merge_claude_settings(root, echo)
     bootstrap._merge_gemini_settings(root, echo)
     bootstrap._merge_kimi_mcp_json(root, echo)
+    bootstrap._merge_codex_config(root, echo)
     bootstrap._merge_cline_settings(home, echo)
     bootstrap._merge_antigravity_settings(home, echo)
     bootstrap._merge_kimi_hooks(home, echo)

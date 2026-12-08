@@ -2,12 +2,12 @@
 
 Creates `.memguard/` (db + config + rules), registers the MCP server in
 `.mcp.json` (Claude), `.gemini/settings.json` (Gemini CLI), `.kimi-code/mcp.json`
-(Kimi Code), Antigravity's global `~/.gemini/*/mcp_config.json` variants and
-Cline's global settings (when those tools are installed), registers hooks in
-`.claude/settings.json` and Kimi's user-level `~/.kimi-code/config.toml`,
-adds a marked block to CLAUDE.md, GEMINI.md, AGENTS.md and `.clinerules`, and
-extends .gitignore. Every merge is idempotent and never overwrites user
-content — run it as often as you like.
+(Kimi Code), `.codex/config.toml` (Codex CLI), Antigravity's global
+`~/.gemini/*/mcp_config.json` variants and Cline's global settings (when those
+tools are installed), registers hooks in `.claude/settings.json` and Kimi's
+user-level `~/.kimi-code/config.toml`, adds a marked block to CLAUDE.md,
+GEMINI.md, AGENTS.md and `.clinerules`, and extends .gitignore. Every merge is
+idempotent and never overwrites user content — run it as often as you like.
 """
 
 from __future__ import annotations
@@ -557,6 +557,30 @@ def _merge_kimi_mcp_json(target: Path, echo: Callable[[str], None]) -> None:
     echo("  merge  .kimi-code/mcp.json (+ memguard MCP server)")
 
 
+_CODEX_MEMGUARD_RE = re.compile(r"(?m)^\s*\[mcp_servers\.memguard\]\s*$")
+
+
+def _codex_mcp_toml() -> str:
+    return (
+        "[mcp_servers.memguard]\n"
+        f"command = {_toml_basic(sys.executable)}\n"
+        'args = ["-m", "memguard", "serve"]\n'
+    )
+
+
+def _merge_codex_config(target: Path, echo: Callable[[str], None]) -> None:
+    """Codex CLI reads project-level MCP servers from `.codex/config.toml`."""
+    path = target / ".codex" / "config.toml"
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    if _CODEX_MEMGUARD_RE.search(existing):
+        echo("  keep   .codex/config.toml (memguard already registered)")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sep = "" if not existing else ("\n" if existing.endswith("\n") else "\n\n")
+    path.write_text(existing + sep + _codex_mcp_toml(), encoding="utf-8")
+    echo("  merge  .codex/config.toml (+ memguard MCP server)")
+
+
 def _kimi_home(home: Path) -> Path:
     """Kimi Code's config dir: `$KIMI_CODE_HOME` when set, else `~/.kimi-code`."""
     env = os.environ.get("KIMI_CODE_HOME")
@@ -798,6 +822,7 @@ def init_project(target: Path, echo: Callable[[str], None],
     _merge_claude_settings(target, echo)
     _merge_gemini_settings(target, echo)
     _merge_kimi_mcp_json(target, echo)
+    _merge_codex_config(target, echo)
     _merge_cline_settings(home or Path.home(), echo)
     _merge_antigravity_settings(home or Path.home(), echo)
     _merge_kimi_hooks(home or Path.home(), echo)
