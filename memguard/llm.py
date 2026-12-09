@@ -315,7 +315,7 @@ def _load_local_model(spec: str):
         from llama_cpp import Llama  # type: ignore[import-not-found]  # noqa: PLC0415
     except ImportError as exc:
         raise LLMError("local provider requires llama-cpp-python "
-                       '(pip install "memguard[local-llm]")') from exc
+                       '(pip install "memguard-mcp[local-llm]")') from exc
     n_ctx = _local_n_ctx()
     if hf is not None:
         return Llama.from_pretrained(repo_id=hf.group(1), filename=hf.group(2),

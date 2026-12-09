@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "memguard"
+name = "memguard-mcp"
 version = "0.13.0"
 description = "Hard-enforced guardrails for AI coding agents + shared, token-frugal project memory."
 readme = "README.md"

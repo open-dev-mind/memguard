@@ -68,7 +68,7 @@ def _local_embed(texts: list[str], model_name: str) -> list[list[float]]:  # pra
         from sentence_transformers import SentenceTransformer  # noqa: PLC0415
     except ImportError as exc:
         raise EmbedError(
-            "sentence-transformers not installed (pip install memguard[local-embeddings])"
+            "sentence-transformers not installed (pip install memguard-mcp[local-embeddings])"
         ) from exc
     model = _ST_CACHE.get(model_name)
     if model is None:

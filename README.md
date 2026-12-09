@@ -32,9 +32,11 @@ Prompt rules in `CLAUDE.md` or `AGENTS.md` compete with code for attention and f
 Requires **Python 3.10+** (works on Linux, macOS, and Windows).
 
 ```bash
-pip install "git+https://github.com/open-dev-mind/memguard.git"
+pip install memguard-mcp
 memguard --version
 ```
+
+The PyPI distribution is `memguard-mcp`; the command and the import package are `memguard`.
 
 Initialize inside any repository (idempotent and non-destructive — merges alongside your existing settings):
 
@@ -46,7 +48,7 @@ memguard doctor
 
 Restart your AI CLI session in that directory so it loads the MCP server and hooks.
 
-> **API keys:** Everything works offline out of the box with local SQLite **FTS5** search and zero keys. Setting `NVIDIA_API_KEY` (or `provider: local` with `memguard[local-embeddings]`) adds semantic vector recall and reranking.
+> **API keys:** Everything works offline out of the box with local SQLite **FTS5** search and zero keys. Setting `NVIDIA_API_KEY` (or `provider: local` with `memguard-mcp[local-embeddings]`) adds semantic vector recall and reranking.
 
 ---
 

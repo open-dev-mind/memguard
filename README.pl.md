@@ -57,13 +57,14 @@ Jedno narzędzie, dwie warstwy, zero SaaS:
 
 ```powershell
 # raz, globalnie (Python 3.10+):
-pip install "git+https://github.com/open-dev-mind/memguard.git"
+pip install memguard-mcp
 
 # sprawdź:
 memguard --version        # gdyby PATH nie widział komendy: python -m memguard --version
 ```
 
-Aktualizacja: `pip install -U "git+https://github.com/open-dev-mind/memguard.git"`.
+Aktualizacja: `pip install -U memguard-mcp`. Pakiet na PyPI nazywa się `memguard-mcp`;
+komenda i pakiet importowany to `memguard` (`memguard` na PyPI to inny, obcy projekt).
 
 > **Klucze:** bez żadnego klucza wszystko działa (wyszukiwanie pełnotekstowe FTS5).
 > Darmowy `NVIDIA_API_KEY` (build.nvidia.com) w `.env` projektu włącza dodatkowo
@@ -548,7 +549,7 @@ consult:
   timeout_s: 480        # modele rozumujące potrafią myśleć minutami
 ```
 
-Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard[local-embeddings]"`.
+Embeddingi offline (bez internetu): `provider: local` + `pip install "memguard-mcp[local-embeddings]"`.
 
 ---
 
